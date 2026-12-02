@@ -1,4 +1,6 @@
+import html
 import os
+import re
 import urllib.parse
 from typing import Dict, List, Optional
 
@@ -13,7 +15,6 @@ class WebResearcher:
         self.google_cx = google_cx or os.getenv("GOOGLE_CX")
 
     def _search_wikipedia(self, query: str, num_results: int) -> List[Dict[str, str]]:
-        import requests
         url = "https://es.wikipedia.org/w/api.php"
         params = {
             "action": "query",
@@ -25,18 +26,20 @@ class WebResearcher:
         }
         try:
             resp = requests.get(url, params=params, headers=self.HEADERS, timeout=10)
+            resp.raise_for_status()
             data = resp.json()
             results = []
             for item in data.get("query", {}).get("search", []):
-                snippet = item.get("snippet", "").replace('<span class="searchmatch">', '').replace('</span>', '')
+                raw_snippet = item.get("snippet", "")
+                snippet = html.unescape(re.sub(r"<[^>]+>", "", raw_snippet))
                 results.append({
                     "title": item.get("title", ""),
-                    "url": f"https://es.wikipedia.org/wiki/{item.get('title', '').replace(' ', '_')}",
+                    "url": f"https://es.wikipedia.org/wiki/{urllib.parse.quote(item.get('title', '').replace(' ', '_'))}",
                     "content": snippet,
                     "source": "Wikipedia"
                 })
             return results
-        except:
+        except Exception:
             return []
 
     def search_web(self, query: str, num_results: int = 5) -> List[Dict[str, str]]:

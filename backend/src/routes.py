@@ -3,19 +3,22 @@
 Rutas API para Kofu v1.5
 Endpoints optimizados, seguros contra Path Traversal y con streaming eficiente de archivos.
 """
+import inspect
 import json
 import os
-import shutil
+import queue
+import threading
+import uuid
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 
 from assistant import AIAssistant
-from config import NO_MODEL_ERROR_CODE, NO_MODEL_ERROR_MESSAGE, APP_VERSION
+from config import APP_VERSION, NO_MODEL_ERROR_CODE, NO_MODEL_ERROR_MESSAGE
 from ollama_client import NoModelAvailableError
-from paths import BASE_DIR, TEMPLATES_DIR, ARCHIVOS_DIR, OUTPUT_DIR
+from paths import ARCHIVOS_DIR, OUTPUT_DIR, PACKAGES_DIR, TEMPLATES_DIR
 from schemas import (
     ChatRequest,
     CorrectRequest,
@@ -26,8 +29,101 @@ from schemas import (
     TopicRequest,
 )
 
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+
 router = APIRouter()
 assistant = AIAssistant()
+
+
+def _extract_options(req: Any) -> Optional[Dict[str, Any]]:
+    """Extrae parámetros opcionales de inferencia en un diccionario."""
+    fields = ("temperature", "top_p", "top_k", "repeat_penalty", "num_ctx", "system_prompt")
+    opts = {k: getattr(req, k) for k in fields if getattr(req, k, None) is not None}
+    return opts or None
+
+
+def _call_supported(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Pasa únicamente los keyword arguments soportados por la firma de `fn`."""
+    sig = inspect.signature(fn)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+        return fn(*args, **kwargs)
+    filtered = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    return fn(*args, **filtered)
+
+
+def _resolve_contained_path(raw_path: str, allowed_roots: List[Path], status_code: int = 403) -> Path:
+    """Resuelve una ruta y verifica que permanezca dentro de los directorios permitidos."""
+    try:
+        resolved = Path(raw_path).resolve()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Ruta de archivo inválida.")
+    for root in allowed_roots:
+        if resolved.is_relative_to(root.resolve()):
+            return resolved
+    raise HTTPException(status_code=status_code, detail="Acceso denegado: ruta fuera de los directorios permitidos.")
+
+
+def _validate_output_path(output_path: Optional[str]) -> Optional[str]:
+    """Confina `output_path` dentro de OUTPUT_DIR si se proporciona."""
+    if not output_path:
+        return None
+    resolved = _resolve_contained_path(output_path, [OUTPUT_DIR], status_code=400)
+    return str(resolved)
+
+
+def _validate_template_name(template: Optional[str]) -> Optional[str]:
+    """Valida que el nombre de plantilla no contenga secuencias de path traversal."""
+    if not template:
+        return None
+    if ".." in template or "/" in template or "\\" in template:
+        raise HTTPException(status_code=400, detail="Nombre de plantilla inválido.")
+    return template
+
+
+def _build_office_payload(result: Dict[str, Any]) -> Dict[str, Any]:
+    filename = result.get("filename") or os.path.basename(result.get("file_path", ""))
+    backup_name = os.path.basename(result.get("backup_path", "")) if result.get("backup_path") else None
+    return {
+        "success": True,
+        "file_path": result["file_path"],
+        "filename": filename,
+        "download_url": f"/files/download/{filename}" if filename else None,
+        "backup_path": result.get("backup_path"),
+        "backup_saved": result.get("backup_path") is not None,
+        "backup_message": f"✅ Copia guardada en Archivos/{backup_name}" if backup_name else None,
+    }
+
+
+def _stream_office_task(task_fn: Callable[[Callable[[str, int, str], None]], Dict[str, Any]]) -> StreamingResponse:
+    """Ejecuta la generación ofimática en un hilo emitiendo eventos SSE de progreso."""
+    q: queue.Queue = queue.Queue()
+
+    def progress_cb(stage: str, percent: int, message: str) -> None:
+        q.put({"type": "progress", "stage": stage, "percent": percent, "message": message})
+
+    def worker() -> None:
+        try:
+            result = task_fn(progress_cb)
+            q.put({"type": "done", "result": _build_office_payload(result)})
+        except NoModelAvailableError:
+            q.put({"type": "error", "code": NO_MODEL_ERROR_CODE, "detail": NO_MODEL_ERROR_MESSAGE})
+        except Exception as exc:
+            q.put({"type": "error", "code": 500, "detail": str(exc)})
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def event_stream():
+        while True:
+            item = q.get()
+            yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            if item["type"] in ("done", "error"):
+                break
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/health")
@@ -83,8 +179,7 @@ def get_templates():
 @router.get("/templates/packages")
 def get_template_packages():
     """Retorna el catálogo JSON de paquetes comprimidos de plantillas."""
-    packages_dir = TEMPLATES_DIR / "packages"
-    catalog_path = packages_dir / "templates_catalog.json"
+    catalog_path = PACKAGES_DIR / "templates_catalog.json"
     if catalog_path.exists():
         try:
             with open(catalog_path, "r", encoding="utf-8") as f:
@@ -97,39 +192,50 @@ def get_template_packages():
 @router.get("/templates/packages/download/{package_name}")
 def download_template_package(package_name: str):
     """Descarga directamente un paquete comprimido .zip de plantillas."""
-    # Sanitizar nombre de archivo contra directory traversal
-    clean_name = os.path.basename(package_name)
-    if ".." in clean_name or "/" in clean_name or "\\" in clean_name:
+    if "/" in package_name or "\\" in package_name or package_name in (".", ".."):
         raise HTTPException(status_code=400, detail="Nombre de archivo inválido")
 
-    packages_dir = TEMPLATES_DIR / "packages"
-    zip_path = packages_dir / clean_name
+    packages_root = PACKAGES_DIR.resolve()
+    zip_path = (packages_root / package_name).resolve()
+    if not zip_path.is_relative_to(packages_root):
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido")
     if not zip_path.exists() or not zip_path.is_file():
         raise HTTPException(status_code=404, detail="Paquete de plantillas no encontrado")
 
     return FileResponse(
         str(zip_path),
         media_type="application/zip",
-        filename=clean_name
+        filename=zip_path.name
     )
 
 
 @router.post("/chat")
 def chat(req: ChatRequest):
+    if not assistant.sanitizador.es_entrada_segura(req.message):
+        raise HTTPException(status_code=400, detail="Mensaje vacío o excede la longitud permitida.")
+
+    options = _extract_options(req)
     try:
-        if req.direct:
-            response, steps = assistant.direct_reason(
-                req.message, modo=req.modo, model=req.model, api_key=req.api_key
-            )
+        target = assistant.direct_reason if req.direct else assistant.process_request
+        res = _call_supported(
+            target,
+            req.message,
+            modo=req.modo,
+            model=req.model,
+            api_key=req.api_key,
+            options=options,
+        )
+        if len(res) == 3:
+            response, steps, model_used = res
         else:
-            response, steps = assistant.process_request(
-                req.message, modo=req.modo, model=req.model, api_key=req.api_key
-            )
+            response, steps = res
+            model_used = assistant.reasoning_engine.last_model_used
+
         return {
             "response": response,
             "steps": [str(s) for s in steps],
             "modo": req.modo,
-            "model_usado": assistant.reasoning_engine.last_model_used,
+            "model_usado": model_used,
         }
     except NoModelAvailableError:
         raise HTTPException(status_code=NO_MODEL_ERROR_CODE, detail=NO_MODEL_ERROR_MESSAGE)
@@ -139,55 +245,88 @@ def chat(req: ChatRequest):
 
 @router.post("/research")
 def research(req: TopicRequest):
+    if not assistant.sanitizador.es_entrada_segura(req.topic):
+        raise HTTPException(status_code=400, detail="Tema vacío o excede la longitud permitida.")
     try:
         summary = assistant.research_topic(
             req.topic, modo=req.modo, model=req.model, api_key=req.api_key
         )
         return {"summary": summary}
+    except NoModelAvailableError:
+        raise HTTPException(status_code=NO_MODEL_ERROR_CODE, detail=NO_MODEL_ERROR_MESSAGE)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/office/powerpoint")
 def create_powerpoint(req: PresentationRequest):
+    out_path = _validate_output_path(req.output_path)
+    template = _validate_template_name(req.template)
+    options = _extract_options(req)
     try:
-        result = assistant.create_presentation(
+        result = _call_supported(
+            assistant.create_presentation,
             req.topic,
-            output_path=req.output_path,
+            output_path=out_path,
             theme=req.theme,
             modo=req.modo,
             filename=req.filename,
-            template=req.template,
+            template=template,
             model=req.model,
             api_key=req.api_key,
             source_content=req.source_content,
+            options=options,
         )
-        backup_name = os.path.basename(result.get("backup_path", "")) if result.get("backup_path") else None
-        return {
-            "success": True,
-            "file_path": result["file_path"],
-            "filename": result["filename"],
-            "backup_path": result.get("backup_path"),
-            "backup_saved": result.get("backup_path") is not None,
-            "backup_message": f"✅ Copia guardada en Archivos/{backup_name}" if backup_name else None,
-        }
+        return _build_office_payload(result)
+    except NoModelAvailableError:
+        raise HTTPException(status_code=NO_MODEL_ERROR_CODE, detail=NO_MODEL_ERROR_MESSAGE)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/office/powerpoint/download")
-def download_powerpoint(req: PresentationRequest):
-    try:
-        result = assistant.create_presentation(
+@router.post("/office/powerpoint/stream")
+def stream_powerpoint(req: PresentationRequest):
+    out_path = _validate_output_path(req.output_path)
+    template = _validate_template_name(req.template)
+    options = _extract_options(req)
+
+    def run_task(progress_cb: Callable[[str, int, str], None]) -> Dict[str, Any]:
+        return _call_supported(
+            assistant.create_presentation,
             req.topic,
-            output_path=req.output_path,
+            output_path=out_path,
             theme=req.theme,
             modo=req.modo,
             filename=req.filename,
-            template=req.template,
+            template=template,
             model=req.model,
             api_key=req.api_key,
             source_content=req.source_content,
+            options=options,
+            progress_cb=progress_cb,
+        )
+
+    return _stream_office_task(run_task)
+
+
+@router.post("/office/powerpoint/download")
+def download_powerpoint(req: PresentationRequest):
+    out_path = _validate_output_path(req.output_path)
+    template = _validate_template_name(req.template)
+    options = _extract_options(req)
+    try:
+        result = _call_supported(
+            assistant.create_presentation,
+            req.topic,
+            output_path=out_path,
+            theme=req.theme,
+            modo=req.modo,
+            filename=req.filename,
+            template=template,
+            model=req.model,
+            api_key=req.api_key,
+            source_content=req.source_content,
+            options=options,
         )
         file_path = result["file_path"]
         return FileResponse(
@@ -196,53 +335,84 @@ def download_powerpoint(req: PresentationRequest):
             filename=os.path.basename(file_path),
             headers={
                 "X-Backup-Saved": "true" if result.get("backup_path") else "false",
-                "X-Backup-Path": result.get("backup_path", ""),
+                "X-Backup-Path": result.get("backup_path") or "",
             },
         )
+    except NoModelAvailableError:
+        raise HTTPException(status_code=NO_MODEL_ERROR_CODE, detail=NO_MODEL_ERROR_MESSAGE)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/office/word")
 def create_word(req: DocumentRequest):
+    out_path = _validate_output_path(req.output_path)
+    template = _validate_template_name(req.template)
+    options = _extract_options(req)
     try:
-        result = assistant.create_document(
+        result = _call_supported(
+            assistant.create_document,
             req.topic,
-            output_path=req.output_path,
+            output_path=out_path,
             style=req.style,
             modo=req.modo,
             filename=req.filename,
-            template=req.template,
+            template=template,
             model=req.model,
             api_key=req.api_key,
             source_content=req.source_content,
+            options=options,
         )
-        backup_name = os.path.basename(result.get("backup_path", "")) if result.get("backup_path") else None
-        return {
-            "success": True,
-            "file_path": result["file_path"],
-            "filename": result["filename"],
-            "backup_path": result.get("backup_path"),
-            "backup_saved": result.get("backup_path") is not None,
-            "backup_message": f"✅ Copia guardada en Archivos/{backup_name}" if backup_name else None,
-        }
+        return _build_office_payload(result)
+    except NoModelAvailableError:
+        raise HTTPException(status_code=NO_MODEL_ERROR_CODE, detail=NO_MODEL_ERROR_MESSAGE)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/office/word/download")
-def download_word(req: DocumentRequest):
-    try:
-        result = assistant.create_document(
+@router.post("/office/word/stream")
+def stream_word(req: DocumentRequest):
+    out_path = _validate_output_path(req.output_path)
+    template = _validate_template_name(req.template)
+    options = _extract_options(req)
+
+    def run_task(progress_cb: Callable[[str, int, str], None]) -> Dict[str, Any]:
+        return _call_supported(
+            assistant.create_document,
             req.topic,
-            output_path=req.output_path,
+            output_path=out_path,
             style=req.style,
             modo=req.modo,
             filename=req.filename,
-            template=req.template,
+            template=template,
             model=req.model,
             api_key=req.api_key,
             source_content=req.source_content,
+            options=options,
+            progress_cb=progress_cb,
+        )
+
+    return _stream_office_task(run_task)
+
+
+@router.post("/office/word/download")
+def download_word(req: DocumentRequest):
+    out_path = _validate_output_path(req.output_path)
+    template = _validate_template_name(req.template)
+    options = _extract_options(req)
+    try:
+        result = _call_supported(
+            assistant.create_document,
+            req.topic,
+            output_path=out_path,
+            style=req.style,
+            modo=req.modo,
+            filename=req.filename,
+            template=template,
+            model=req.model,
+            api_key=req.api_key,
+            source_content=req.source_content,
+            options=options,
         )
         file_path = result["file_path"]
         return FileResponse(
@@ -251,30 +421,59 @@ def download_word(req: DocumentRequest):
             filename=os.path.basename(file_path),
             headers={
                 "X-Backup-Saved": "true" if result.get("backup_path") else "false",
-                "X-Backup-Path": result.get("backup_path", ""),
+                "X-Backup-Path": result.get("backup_path") or "",
             },
         )
+    except NoModelAvailableError:
+        raise HTTPException(status_code=NO_MODEL_ERROR_CODE, detail=NO_MODEL_ERROR_MESSAGE)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/office/tips")
 def office_tips(req: TipsRequest):
-    return {"tips": assistant.get_office_tips(req.software)}
+    try:
+        return {"tips": assistant.get_office_tips(req.software)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/files/download/{filename}")
+def download_generated_file(filename: str):
+    """Descarga un archivo generado desde OUTPUT_DIR de forma segura."""
+    if "/" in filename or "\\" in filename or filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
+
+    output_root = OUTPUT_DIR.resolve()
+    target = (output_root / filename).resolve()
+    if not target.is_relative_to(output_root):
+        raise HTTPException(status_code=403, detail="Acceso denegado.")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Archivo no encontrado.")
+
+    ext = target.suffix.lower()
+    if ext == ".pptx":
+        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    elif ext == ".docx":
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    else:
+        media_type = "application/octet-stream"
+
+    return FileResponse(path=str(target), media_type=media_type, filename=target.name)
 
 
 @router.post("/files/digest")
 def digest_file(req: DigestRequest):
-    # Proteger contra Path Traversal
-    raw_path = Path(req.file_path).resolve()
-    # Permitir lectura si está en ARCHIVOS_DIR, OUTPUT_DIR o ruta local explícita válida
+    raw_path = _resolve_contained_path(req.file_path, [ARCHIVOS_DIR, OUTPUT_DIR], status_code=403)
     if not raw_path.exists() or not raw_path.is_file():
         raise HTTPException(status_code=404, detail="Archivo no encontrado en el sistema.")
+
+    out_path = _validate_output_path(req.output_path)
 
     try:
         resultado = assistant.digest_file(
             str(raw_path),
-            req.output_path,
+            out_path,
             req.instrucciones,
             model=req.model,
             api_key=req.api_key,
@@ -302,22 +501,36 @@ async def upload_file(
     api_key: Optional[str] = Form(None),
     vision_model: Optional[str] = Form(None)
 ):
-    # 1. Sanitizar estrictamente el nombre para evitar Path Traversal
     clean_filename = assistant.sanitizador.sanitizar_nombre_archivo(file.filename)
     ARCHIVOS_DIR.mkdir(parents=True, exist_ok=True)
-    file_path = ARCHIVOS_DIR / clean_filename
+    archivos_root = ARCHIVOS_DIR.resolve()
+    file_path = (archivos_root / clean_filename).resolve()
+    if not file_path.is_relative_to(archivos_root):
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
 
-    # 2. Escribir mediante streaming por chunks para no desbordar RAM
+    if file_path.exists():
+        stem = file_path.stem
+        suffix = file_path.suffix
+        file_path = archivos_root / f"{stem}_{uuid.uuid4().hex[:8]}{suffix}"
+
+    total_bytes = 0
     try:
         with open(file_path, "wb") as buffer:
-            while chunk := await file.read(1024 * 64):  # 64 KB chunks
+            while chunk := await file.read(1024 * 64):
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="El archivo excede el tamaño máximo permitido (50 MB).")
                 buffer.write(chunk)
+    except HTTPException:
+        file_path.unlink(missing_ok=True)
+        raise
     except Exception as e:
+        file_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Error al guardar el archivo: {e}")
 
-    # 3. Procesar archivo offline con el nuevo motor
     result = assistant.file_processor.process_local_file(str(file_path))
     if not result.get("success"):
+        file_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=result.get("error", "Error procesando el archivo"))
 
     result["stored_path"] = str(file_path)
@@ -326,10 +539,8 @@ async def upload_file(
 
 @router.post("/system/shutdown")
 def shutdown():
-    import threading
-    import time
-
     def terminate():
+        import time
         time.sleep(0.5)
         os._exit(0)
 

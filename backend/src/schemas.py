@@ -10,6 +10,12 @@ class ChatRequest(BaseModel):
     modo: str = "local"
     model: Optional[str] = None
     api_key: Optional[str] = None
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    top_k: Optional[int] = None
+    repeat_penalty: Optional[float] = None
+    num_ctx: Optional[int] = None
+    system_prompt: Optional[str] = None
 
 
 class TopicRequest(BaseModel):
@@ -29,6 +35,12 @@ class PresentationRequest(BaseModel):
     model: Optional[str] = None
     api_key: Optional[str] = None
     source_content: Optional[str] = None
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    top_k: Optional[int] = None
+    repeat_penalty: Optional[float] = None
+    num_ctx: Optional[int] = None
+    system_prompt: Optional[str] = None
 
 
 class DocumentRequest(BaseModel):
@@ -41,6 +53,12 @@ class DocumentRequest(BaseModel):
     model: Optional[str] = None
     api_key: Optional[str] = None
     source_content: Optional[str] = None
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    top_k: Optional[int] = None
+    repeat_penalty: Optional[float] = None
+    num_ctx: Optional[int] = None
+    system_prompt: Optional[str] = None
 
 
 class TipsRequest(BaseModel):

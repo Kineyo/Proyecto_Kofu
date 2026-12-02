@@ -6,6 +6,13 @@ Protección contra Path Traversal, caracteres de control y normalización de tex
 import os
 import re
 from pathlib import Path
+from typing import Optional
+
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 
 class SanitizadorEntrada:
@@ -27,15 +34,20 @@ class SanitizadorEntrada:
         return 0 < len(texto.strip()) <= 500000
 
     @staticmethod
-    def sanitizar_nombre_archivo(nombre: str) -> str:
-        if not nombre:
+    def sanitizar_nombre_archivo(nombre: Optional[str]) -> str:
+        if not nombre or not isinstance(nombre, str):
             return "documento_kofu"
         # Tomar únicamente el basename para evitar Path Traversal (../../etc/...)
-        nombre_base = Path(nombre).name
+        nombre_base = Path(nombre.replace("\\", "/")).name
         # Reemplazar caracteres peligrosos o reservados en Windows/Linux
         limpio = re.sub(r'[<>:"/\\|?*\x00-\x1F]', "_", nombre_base)
         limpio = limpio.strip(" .")
-        return limpio[:255] if limpio else "documento_kofu"
+        if not limpio:
+            return "documento_kofu"
+        stem = Path(limpio).stem.upper()
+        if stem in _WINDOWS_RESERVED_NAMES:
+            limpio = f"_{limpio}"
+        return limpio[:255]
 
 
 class TypoCorrector:

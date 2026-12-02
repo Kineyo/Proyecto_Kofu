@@ -1,4 +1,4 @@
-# Script de inicio para Windows (PowerShell)
+﻿# Script de inicio para Windows (PowerShell)
 
 echo "=========================================="
 echo "      Iniciando Kofu para Windows [PowerShell]..."
@@ -38,7 +38,7 @@ if (Test-Path $VenvActivate) {
 
 # 3. Verificar dependencias
 Write-Host "Verificando dependencias..." -ForegroundColor Yellow
-python -c "import uvicorn" 2>$null
+python -c "import fastapi, uvicorn, docx, pptx, pypdf, bs4, PIL, dotenv" 2>$null
 $MissingDeps = $LASTEXITCODE
 
 if ($MissingDeps -ne 0) {
@@ -48,6 +48,10 @@ if ($MissingDeps -ne 0) {
         if (Test-Path "requirements.txt") {
             Write-Host "Instalando paquetes..." -ForegroundColor Green
             pip install -r requirements.txt
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "ERROR: Falló la instalación de dependencias." -ForegroundColor Red
+                exit 1
+            }
         } else {
             Write-Host "ERROR: No se encontró el archivo requirements.txt." -ForegroundColor Red
             exit 1

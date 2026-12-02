@@ -4,26 +4,44 @@ FileProcessor para Kofu v1.5
 Basado en el motor de ingesta de Document-Offline.
 Extracción 100% offline, validación estricta de Magic Numbers y soporte multiplataforma.
 """
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import zipfile
 
 MAGIC_NUMBERS = {
-    '.pdf': [b'%PDF'],
-    '.docx': [b'PK\x03\x04'],
-    '.pptx': [b'PK\x03\x04'],
-    '.png': [b'\x89PNG\r\n\x1a\n'],
-    '.jpg': [b'\xff\xd8\xff'],
-    '.jpeg': [b'\xff\xd8\xff'],
-    '.bmp': [b'BM'],
-    '.tiff': [b'II*\x00', b'MM\x00*'],
+    ".pdf": [b"%PDF"],
+    ".docx": [b"PK\x03\x04"],
+    ".pptx": [b"PK\x03\x04"],
+    ".xlsx": [b"PK\x03\x04"],
+    ".xls": [b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],
+    ".png": [b"\x89PNG\r\n\x1a\n"],
+    ".jpg": [b"\xff\xd8\xff"],
+    ".jpeg": [b"\xff\xd8\xff"],
+    ".gif": [b"GIF87a", b"GIF89a"],
+    ".bmp": [b"BM"],
+    ".tiff": [b"II*\x00", b"MM\x00*"],
+    ".webp": [b"RIFF"],
 }
+
+OOXML_REQUIRED_ENTRIES = {
+    ".docx": "word/document.xml",
+    ".pptx": "ppt/presentation.xml",
+    ".xlsx": "xl/workbook.xml",
+}
+
+TEXT_EXTENSIONS = (
+    ".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".yaml", ".yml", ".rtf"
+)
 
 SUPPORTED_EXTENSIONS = {
     ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".csv", ".txt", ".md",
     ".html", ".htm", ".xml", ".json", ".yaml", ".yml", ".rtf",
-    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp"
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp",
 }
+
+
+class FileExtractionError(RuntimeError):
+    """Error explícito durante la extracción de contenido de un archivo."""
 
 
 class FileProcessor:
@@ -47,39 +65,85 @@ class FileProcessor:
                 with open(file_path, "rb") as f:
                     header = f.read(12)
                 if ext == ".webp":
-                    return header.startswith(b"RIFF") and header[8:12] == b"WEBP"
-                for magic in MAGIC_NUMBERS[ext]:
-                    if header.startswith(magic):
-                        return True
-                return False
+                    return len(header) >= 12 and header.startswith(b"RIFF") and header[8:12] == b"WEBP"
+                matched = any(header.startswith(magic) for magic in MAGIC_NUMBERS[ext])
+                if not matched:
+                    return False
+                required_entry = OOXML_REQUIRED_ENTRIES.get(ext)
+                if required_entry:
+                    with zipfile.ZipFile(file_path, "r") as zf:
+                        names = set(zf.namelist())
+                        return required_entry in names
+                return True
             except Exception:
                 return False
 
-        if ext in (".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".yaml", ".yml", ".rtf"):
+        if ext in TEXT_EXTENSIONS:
             try:
                 with open(file_path, "rb") as f:
-                    chunk = f.read(1024)
-                decoded = chunk.decode("utf-8", errors="ignore")
-                return "\x00" not in decoded
+                    chunk = f.read(2048)
+                return b"\x00" not in chunk
             except Exception:
                 return False
 
-        # Por defecto si no tiene magic number estricto pero es soportado
-        return True
+        return False
 
     @staticmethod
-    def extract_text_from_pdf(file_path: str) -> str:
-        text = ""
+    def _ocr_image_bytes(image_bytes: bytes) -> str:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            ocr = RapidOCR()
+            result, _ = ocr(image_bytes)
+            if result:
+                return "\n".join(line[1] for line in result if len(line) > 1)
+            return ""
+        except ImportError:
+            pass
+        except Exception:
+            pass
+
+        try:
+            import io
+            import pytesseract
+            from PIL import Image
+            img = Image.open(io.BytesIO(image_bytes))
+            return pytesseract.image_to_string(img).strip()
+        except Exception:
+            return ""
+
+    @classmethod
+    def extract_text_from_pdf(cls, file_path: str) -> str:
+        text_parts: List[str] = []
+        fitz_available = False
+
         # 1. Intentar PyMuPDF (fitz) si está instalado
         try:
             import fitz
+            fitz_available = True
             with fitz.open(file_path) as doc:
                 for page in doc:
-                    text += page.get_text() + "\n"
-            if text.strip():
-                return text.strip()
+                    page_text = page.get_text() or ""
+                    if page_text.strip():
+                        text_parts.append(page_text.strip())
+                if text_parts:
+                    return "\n\n".join(text_parts)
+
+                # PDF escaneado / sin capa de texto: intentar OCR por página
+                ocr_pages: List[str] = []
+                for idx, page in enumerate(doc):
+                    pix = page.get_pixmap(dpi=150)
+                    ocr_text = cls._ocr_image_bytes(pix.tobytes("png"))
+                    if ocr_text.strip():
+                        ocr_pages.append(f"--- Página {idx + 1} (OCR) ---\n{ocr_text.strip()}")
+                if ocr_pages:
+                    return "\n\n".join(ocr_pages)
         except ImportError:
             pass
+        except Exception as e:
+            if not fitz_available:
+                pass
+            else:
+                raise FileExtractionError(f"Error al extraer PDF con PyMuPDF: {e}") from e
 
         # 2. Fallback a pypdf
         try:
@@ -87,53 +151,96 @@ class FileProcessor:
             reader = pypdf.PdfReader(file_path)
             for page in reader.pages:
                 t = page.extract_text()
-                if t:
-                    text += t + "\n"
-            return text.strip()
+                if t and t.strip():
+                    text_parts.append(t.strip())
+            return "\n\n".join(text_parts)
         except Exception as e:
-            return f"[Error al extraer PDF: {e}]"
+            raise FileExtractionError(f"Error al extraer PDF: {e}") from e
 
     @staticmethod
     def extract_text_from_docx(file_path: str) -> str:
         try:
             import docx
             doc = docx.Document(file_path)
-            paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+            blocks: List[str] = []
+            seen_hf = set()
+
+            for section in doc.sections:
+                for container in (section.header, section.footer):
+                    if container is None:
+                        continue
+                    for p in container.paragraphs:
+                        t = p.text.strip()
+                        if t and t not in seen_hf:
+                            seen_hf.add(t)
+                            blocks.append(t)
+                    for table in container.tables:
+                        for row in table.rows:
+                            row_text = " | ".join(c.text.strip() for c in row.cells if c.text.strip())
+                            if row_text and row_text not in seen_hf:
+                                seen_hf.add(row_text)
+                                blocks.append(row_text)
+
+            for p in doc.paragraphs:
+                if p.text.strip():
+                    blocks.append(p.text.strip())
+
             for table in doc.tables:
                 for row in table.rows:
                     row_text = " | ".join(c.text.strip() for c in row.cells if c.text.strip())
                     if row_text:
-                        paragraphs.append(row_text)
-            return "\n\n".join(paragraphs)
-        except Exception as e:
-            return f"[Error al extraer DOCX: {e}]"
+                        blocks.append(row_text)
 
-    @staticmethod
-    def extract_text_from_pptx(file_path: str) -> str:
+            return "\n\n".join(blocks)
+        except Exception as e:
+            raise FileExtractionError(f"Error al extraer DOCX: {e}") from e
+
+    @classmethod
+    def _extract_pptx_shape_text(cls, shape: Any, out: List[str]) -> None:
+        if getattr(shape, "has_text_frame", False):
+            for paragraph in shape.text_frame.paragraphs:
+                t = paragraph.text.strip()
+                if t:
+                    out.append(t)
+
+        if getattr(shape, "has_table", False):
+            for row in shape.table.rows:
+                row_text = " | ".join(c.text.strip() for c in row.cells if c.text.strip())
+                if row_text:
+                    out.append(row_text)
+
+        if hasattr(shape, "shapes"):
+            for child in shape.shapes:
+                cls._extract_pptx_shape_text(child, out)
+
+    @classmethod
+    def extract_text_from_pptx(cls, file_path: str) -> str:
         try:
             from pptx import Presentation
             prs = Presentation(file_path)
-            slides_text = []
+            slides_text: List[str] = []
             for idx, slide in enumerate(prs.slides, start=1):
-                slide_content = []
+                slide_content: List[str] = []
                 for shape in slide.shapes:
-                    if shape.has_text_frame:
-                        for paragraph in shape.text_frame.paragraphs:
-                            t = paragraph.text.strip()
-                            if t:
-                                slide_content.append(t)
+                    cls._extract_pptx_shape_text(shape, slide_content)
+
+                if getattr(slide, "has_notes_slide", False) and slide.notes_slide.notes_text_frame:
+                    notes = slide.notes_slide.notes_text_frame.text.strip()
+                    if notes:
+                        slide_content.append(f"[Notas del orador]: {notes}")
+
                 if slide_content:
                     slides_text.append(f"--- Diapositiva {idx} ---\n" + "\n".join(slide_content))
             return "\n\n".join(slides_text)
         except Exception as e:
-            return f"[Error al extraer PPTX: {e}]"
+            raise FileExtractionError(f"Error al extraer PPTX: {e}") from e
 
     @staticmethod
     def extract_text_from_excel(file_path: str) -> str:
         try:
             import openpyxl
             wb = openpyxl.load_workbook(file_path, data_only=True)
-            lines = []
+            lines: List[str] = []
             for sheetname in wb.sheetnames:
                 ws = wb[sheetname]
                 lines.append(f"--- Hoja: {sheetname} ---")
@@ -151,33 +258,44 @@ class FileProcessor:
                     lines.append(f"--- Hoja: {sheet} ---\n" + df.to_string())
                 return "\n\n".join(lines)
             except Exception as e:
-                return f"[Error al extraer Excel: {e}]"
+                raise FileExtractionError(f"Error al extraer Excel: {e}") from e
 
     @staticmethod
     def extract_text_from_image(file_path: str) -> str:
         try:
             from rapidocr_onnxruntime import RapidOCR
             ocr = RapidOCR()
-            result, elapse = ocr(file_path)
+            result, _ = ocr(file_path)
             if result:
-                return "\n".join([line[1] for line in result])
+                return "\n".join(line[1] for line in result if len(line) > 1)
             return "[Imagen procesada sin texto detectable]"
         except ImportError:
             pass
+        except Exception as e:
+            raise FileExtractionError(f"Error en OCR (RapidOCR): {e}") from e
 
         try:
             import pytesseract
             from PIL import Image
-            img = Image.open(file_path)
-            text = pytesseract.image_to_string(img)
+            with Image.open(file_path) as img:
+                text = pytesseract.image_to_string(img)
             return text.strip() or "[Imagen procesada sin texto detectable]"
-        except Exception:
-            return f"[Imagen {Path(file_path).name}: OCR no instalado localmente]"
+        except ImportError as e:
+            raise FileExtractionError(
+                f"Imagen {Path(file_path).name}: OCR no instalado localmente (instala rapidocr_onnxruntime o pytesseract)."
+            ) from e
+        except Exception as e:
+            raise FileExtractionError(f"Error en OCR de imagen: {e}") from e
 
     @staticmethod
     def extract_text_from_txt(file_path: str) -> str:
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            return f.read()
+        raw = Path(file_path).read_bytes()
+        for enc in ("utf-8", "utf-8-sig", "cp1252", "latin-1"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
 
     def process_local_file(self, file_path: str) -> Dict[str, Any]:
         path = Path(file_path)
@@ -185,6 +303,13 @@ class FileProcessor:
             return {"success": False, "error": f"Archivo no encontrado: {path.name}", "filename": path.name}
 
         ext = path.suffix.lower()
+        if ext not in self.SUPPORTED_EXTENSIONS:
+            return {
+                "success": False,
+                "error": f"Extensión no soportada: {ext or '(sin extensión)'}",
+                "filename": path.name,
+            }
+
         if not self.verify_magic_number(str(path), ext):
             return {
                 "success": False,
@@ -203,7 +328,7 @@ class FileProcessor:
                 content = self.extract_text_from_excel(str(path))
             elif ext in (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp", ".gif"):
                 content = self.extract_text_from_image(str(path))
-            elif ext in (".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".yaml", ".yml", ".rtf"):
+            elif ext in TEXT_EXTENSIONS:
                 content = self.extract_text_from_txt(str(path))
             else:
                 content = self.extract_text_from_txt(str(path))

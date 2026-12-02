@@ -15,7 +15,7 @@ import webbrowser
 import uvicorn
 from api import app
 from config import APP_VERSION, APP_NAME, find_free_port, PREFERRED_PORTS, DEFAULT_OLLAMA_URL
-from paths import WEB_DIR
+from paths import EXEC_DIR
 
 
 def start_ollama():
@@ -25,11 +25,13 @@ def start_ollama():
     except Exception:
         try:
             print("Iniciando servicio de Ollama en segundo plano...")
-            subprocess.Popen(
-                ["ollama", "serve"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
+            popen_kwargs = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(["ollama", "serve"], **popen_kwargs)
             time.sleep(2)
         except Exception:
             pass
@@ -50,9 +52,9 @@ def main():
     port = args.port or find_free_port(PREFERRED_PORTS)
     url = f"http://127.0.0.1:{port}"
 
-    # Guardar puerto para frontend si es necesario
+    port_file = EXEC_DIR / ".port"
     try:
-        (WEB_DIR / '.port').write_text(str(port))
+        port_file.write_text(str(port), encoding="utf-8")
     except Exception:
         pass
 
@@ -67,33 +69,51 @@ def main():
     server_thread = threading.Thread(target=server.run, daemon=True)
     server_thread.start()
 
-    print(f"\n🚀 Servidor Kofu v{APP_VERSION} activo en: {url}")
-    time.sleep(1.2)
+    # Esperar a que Uvicorn termine de enlazar el puerto o falle al iniciar
+    deadline = time.monotonic() + 10.0
+    while not server.started and server_thread.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
 
-    if args.browser:
-        print("Abriendo interfaz en el navegador web predeterminado...")
-        webbrowser.open(f"{url}/web/index.html")
-        try:
-            while server_thread.is_alive():
-                time.sleep(1)
-        except KeyboardInterrupt:
-            print("\nDeteniendo servidor Kofu...")
-            server.should_exit = True
-    else:
-        try:
-            import webview
-            print("Iniciando ventana de aplicación (PyWebView)...")
-            webview.create_window(f'{APP_NAME} v{APP_VERSION}', f"{url}/web/index.html", width=1280, height=840)
-            webview.start()
-            server.should_exit = True
-        except (ImportError, Exception) as e:
-            print(f"Interfaz nativa no disponible ({e}). Abriendo en navegador...")
+    if not server.started:
+        print(f"ERROR: El servidor no pudo iniciar en {url}.")
+        server.should_exit = True
+        server_thread.join(timeout=2)
+        return
+
+    print(f"\n🚀 Servidor Kofu v{APP_VERSION} activo en: {url}")
+
+    try:
+        if args.browser:
+            print("Abriendo interfaz en el navegador web predeterminado...")
             webbrowser.open(f"{url}/web/index.html")
             try:
                 while server_thread.is_alive():
-                    time.sleep(1)
+                    time.sleep(0.5)
             except KeyboardInterrupt:
+                print("\nDeteniendo servidor Kofu...")
                 server.should_exit = True
+        else:
+            try:
+                import webview
+                print("Iniciando ventana de aplicación (PyWebView)...")
+                webview.create_window(f'{APP_NAME} v{APP_VERSION}', f"{url}/web/index.html", width=1280, height=840)
+                webview.start()
+                server.should_exit = True
+            except (ImportError, Exception) as e:
+                print(f"Interfaz nativa no disponible ({e}). Abriendo en navegador...")
+                webbrowser.open(f"{url}/web/index.html")
+                try:
+                    while server_thread.is_alive():
+                        time.sleep(0.5)
+                except KeyboardInterrupt:
+                    server.should_exit = True
+    finally:
+        server.should_exit = True
+        server_thread.join(timeout=3)
+        try:
+            port_file.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     print("Kofu se ha detenido correctamente.")
 

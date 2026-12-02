@@ -3,11 +3,12 @@
 Motor de razonamiento para Kofu v1.5
 Híbrido: Detección inteligente de intenciones + Ollama local + Fallback online seguro.
 """
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import threading
 import time
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from config import CONTEXT_EXPIRATION_HOURS
@@ -39,54 +40,74 @@ class ChainOfThought:
         return f"Proceso de razonamiento:\n{self.get_chain()}\n\nConclusión generada."
 
 
-def query_external_llm_fallback(prompt: str, api_key: Optional[str] = None) -> Optional[str]:
+def query_external_llm_fallback(
+    prompt: str,
+    api_key: Optional[str] = None,
+    system_prompt: Optional[str] = None,
+    temperature: float = 0.7,
+) -> Optional[str]:
     """Fallback seguro a LLMs en la nube cuando se especifica en modo online."""
-    if api_key:
-        # 1. Intentar Gemini usando header de seguridad
+    key = (api_key or "").strip()
+
+    if key:
+        # 1. Keys OpenAI (sk-...) se envían únicamente a OpenAI
+        if key.startswith("sk-"):
+            messages = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.append({"role": "user", "content": prompt})
+            try:
+                resp = requests.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={
+                        "model": "gpt-4o-mini",
+                        "messages": messages,
+                        "temperature": temperature,
+                    },
+                    timeout=45,
+                )
+                if resp.status_code == 200:
+                    return resp.json()["choices"][0]["message"]["content"].strip()
+            except Exception:
+                pass
+            return None
+
+        # 2. Keys no-sk (ej. Google Gemini AIza...) se envían a Gemini
         try:
             url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
             headers = {
                 "Content-Type": "application/json",
-                "x-goog-api-key": api_key,
+                "x-goog-api-key": key,
             }
-            payload = {"contents": [{"parts": [{"text": prompt}]}]}
-            resp = requests.post(url, headers=headers, json=payload, timeout=30)
+            full_text = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+            payload = {
+                "contents": [{"parts": [{"text": full_text}]}],
+                "generationConfig": {"temperature": temperature},
+            }
+            resp = requests.post(url, headers=headers, json=payload, timeout=45)
             if resp.status_code == 200:
                 data = resp.json()
                 return data["candidates"][0]["content"]["parts"][0]["text"].strip()
         except Exception:
             pass
 
-        # 2. Intentar OpenAI API si parece una key de OpenAI (sk-...)
-        if api_key.startswith("sk-"):
-            try:
-                resp = requests.post(
-                    "https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                    json={
-                        "model": "gpt-4o-mini",
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.7,
-                    },
-                    timeout=30,
-                )
-                if resp.status_code == 200:
-                    return resp.json()["choices"][0]["message"]["content"].strip()
-            except Exception:
-                pass
-
-    env_api_key = os.getenv("OPENAI_API_KEY")
+    env_api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
     if env_api_key:
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
         try:
             resp = requests.post(
                 "https://api.openai.com/v1/chat/completions",
                 headers={"Authorization": f"Bearer {env_api_key}", "Content-Type": "application/json"},
                 json={
                     "model": "gpt-4o-mini",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.7,
+                    "messages": messages,
+                    "temperature": temperature,
                 },
-                timeout=30,
+                timeout=45,
             )
             if resp.status_code == 200:
                 return resp.json()["choices"][0]["message"]["content"].strip()
@@ -99,9 +120,6 @@ def query_external_llm_fallback(prompt: str, api_key: Optional[str] = None) -> O
 class ReasoningEngine:
     """Motor de intenciones y respuestas base para Kofu."""
 
-    def __init__(self):
-        self.thinking_steps: List[ReasoningStep] = []
-
     def _extract_topic(self, text: str) -> str:
         for pattern in (
             r"(?:sobre|acerca de|de|del tema)\s+(.+?)(?:\?|$|,|\.)",
@@ -113,23 +131,23 @@ class ReasoningEngine:
         return text.strip()
 
     def reason(self, user_input: str) -> Tuple[str, List[ReasoningStep]]:
-        self.thinking_steps = [ReasoningStep(1, "Analizando intención del usuario", user_input)]
+        steps = [ReasoningStep(1, "Analizando intención del usuario", user_input)]
         topic = self._extract_topic(user_input)
         if topic and topic != user_input:
-            self.thinking_steps.append(ReasoningStep(2, f"Tema identificado: {topic}"))
+            steps.append(ReasoningStep(2, f"Tema identificado: {topic}"))
 
         low = user_input.lower()
         if any(w in low for w in ("powerpoint", "presentación", "presentacion", "diapositivas", "ppt")):
             return (
                 f"Puedo crear una presentación en PowerPoint sobre '{topic}'. "
                 "Selecciona una plantilla en el menú desplegable si deseas un diseño específico y pulsa Enviar.",
-                self.thinking_steps,
+                steps,
             )
         if any(w in low for w in ("word", "documento", "informe", "ensayo", "docx")):
             return (
                 f"Puedo generar un documento Word completo sobre '{topic}'. "
                 "Puedes elegir una plantilla en el menú superior para aplicar estilos profesionales.",
-                self.thinking_steps,
+                steps,
             )
         return (
             "Hola, soy Kofu. Puedo ayudarte a:\n"
@@ -137,7 +155,7 @@ class ReasoningEngine:
             "• Crear presentaciones PowerPoint automáticas (.pptx)\n"
             "• Procesar y resumir archivos y documentos offline\n"
             "¿Sobre qué tema deseas trabajar hoy?",
-            self.thinking_steps,
+            steps,
         )
 
 
@@ -145,10 +163,16 @@ class HybridReasoningEngine(ReasoningEngine):
     def __init__(self, use_ollama: bool = True):
         super().__init__()
         self.ollama_engine = OllamaEngine() if use_ollama else None
-        self.chain_of_thought = ChainOfThought()
         self.last_model_used: Optional[str] = None
         self.context_file = CACHE_DIR / "contexto_activo.txt"
         self._lock = threading.Lock()
+        self._model_lock = threading.Lock()
+        self._context_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kofu-ctx")
+
+    def _set_last_model(self, model_name: Optional[str]) -> None:
+        if model_name:
+            with self._model_lock:
+                self.last_model_used = model_name
 
     def _leer_contexto(self) -> str:
         with self._lock:
@@ -179,7 +203,11 @@ class HybridReasoningEngine(ReasoningEngine):
                     "Resumen:"
                 )
                 resumen, _ = self.ollama_engine.razonar(
-                    instruccion, model=model, system_prompt="Eres un memorizador conciso."
+                    instruccion,
+                    model=model,
+                    system_prompt="Eres un memorizador conciso.",
+                    temperature=0.2,
+                    num_predict=128,
                 )
                 if resumen:
                     with self._lock:
@@ -187,12 +215,24 @@ class HybridReasoningEngine(ReasoningEngine):
             except Exception:
                 pass
 
-        threading.Thread(target=tarea, daemon=True).start()
+        try:
+            self._context_executor.submit(tarea)
+        except Exception:
+            pass
 
-    def _respuesta_con_ollama(self, prompt: str, system_prompt: Optional[str] = None,
-                                allow_external: bool = False, model: Optional[str] = None,
-                                api_key: Optional[str] = None) -> Optional[str]:
-        if self.ollama_engine and self.ollama_engine.available:
+    def _respuesta_con_ollama(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        allow_external: bool = False,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        opts = dict(options or {})
+        eff_system = system_prompt or opts.get("system_prompt")
+
+        if self.ollama_engine:
             try:
                 contexto_previo = self._leer_contexto()
                 prompt_con_contexto = (
@@ -200,53 +240,83 @@ class HybridReasoningEngine(ReasoningEngine):
                     if contexto_previo else prompt
                 )
                 respuesta, modelo_usado = self.ollama_engine.razonar(
-                    prompt_con_contexto, model=model, system_prompt=system_prompt
+                    prompt_con_contexto,
+                    model=model,
+                    system_prompt=eff_system,
+                    options=opts,
                 )
-                self.last_model_used = modelo_usado
+                self._set_last_model(modelo_usado)
                 self._guardar_contexto_async(prompt, respuesta, model=modelo_usado)
-                return respuesta
+                return respuesta, modelo_usado
             except NoModelAvailableError:
                 if not allow_external:
                     raise
             except Exception:
-                pass
+                if not allow_external:
+                    raise
 
         if allow_external:
-            return query_external_llm_fallback(prompt, api_key=api_key)
-        return None
+            ext_res = query_external_llm_fallback(
+                prompt,
+                api_key=api_key,
+                system_prompt=eff_system,
+                temperature=float(opts.get("temperature", 0.7)),
+            )
+            if ext_res:
+                ext_model = "openai:gpt-4o-mini" if (api_key or "").strip().startswith("sk-") else "gemini-2.0-flash"
+                self._set_last_model(ext_model)
+                return ext_res, ext_model
+        return None, None
 
-    def direct_reason(self, user_input: str, allow_external: bool = False,
-                       model: Optional[str] = None, api_key: Optional[str] = None) -> Tuple[str, List[ReasoningStep]]:
-        self.thinking_steps = [ReasoningStep(1, "Procesamiento directo")]
-        respuesta = self._respuesta_con_ollama(
+    def direct_reason(
+        self,
+        user_input: str,
+        allow_external: bool = False,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, List[ReasoningStep], Optional[str]]:
+        steps = [ReasoningStep(1, "Procesamiento directo")]
+        eff_system = (options or {}).get("system_prompt") or (
+            "Eres Kofu, un asistente de IA técnico, preciso y directo. Responde con claridad y excelente formato."
+        )
+        respuesta, modelo_usado = self._respuesta_con_ollama(
             user_input,
-            system_prompt="Eres Kofu, un asistente de IA técnico, preciso y directo. Responde con claridad y excelente formato.",
+            system_prompt=eff_system,
             allow_external=allow_external,
             model=model,
             api_key=api_key,
+            options=options,
         )
         if respuesta:
-            self.thinking_steps.append(ReasoningStep(2, f"Respuesta generada con {self.last_model_used or 'IA'}"))
-            return respuesta, self.thinking_steps
+            steps.append(ReasoningStep(2, f"Respuesta generada con {modelo_usado or 'IA'}"))
+            return respuesta, steps, modelo_usado
 
-        return user_input, self.thinking_steps
+        raise NoModelAvailableError()
 
-    def reason(self, user_input: str, allow_external: bool = False,
-               model: Optional[str] = None, api_key: Optional[str] = None) -> Tuple[str, List[ReasoningStep]]:
+    def reason(
+        self,
+        user_input: str,
+        allow_external: bool = False,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, List[ReasoningStep], Optional[str]]:
         respuesta_reglas, pasos = super().reason(user_input)
         try:
-            respuesta_ia = self._respuesta_con_ollama(
+            respuesta_ia, modelo_usado = self._respuesta_con_ollama(
                 user_input,
                 allow_external=allow_external,
                 model=model,
                 api_key=api_key,
+                options=options,
             )
             if respuesta_ia:
-                pasos.append(ReasoningStep(len(pasos) + 1, f"Generado con {self.last_model_used or 'Ollama'}"))
-                return respuesta_ia, pasos
+                pasos.append(ReasoningStep(len(pasos) + 1, f"Generado con {modelo_usado or 'Ollama'}"))
+                return respuesta_ia, pasos, modelo_usado
         except NoModelAvailableError:
             raise
         except Exception:
             pass
 
-        return respuesta_reglas, pasos
+        return respuesta_reglas, pasos, None

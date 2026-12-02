@@ -43,7 +43,7 @@ else
 fi
 
 echo "Verificando dependencias..."
-$PYTHON_BIN -c "import uvicorn" >/dev/null 2>&1 || {
+$PYTHON_BIN -c "import fastapi, uvicorn, docx, pptx, pypdf, bs4, PIL, dotenv" >/dev/null 2>&1 || {
     echo "Instalando dependencias necesarias (FastAPI, Uvicorn, etc)..."
     if ! $PIP_BIN install -r requirements.txt; then
         echo "ERROR: Falló la instalación de dependencias."

@@ -11,10 +11,11 @@ from routes import router
 
 app = FastAPI(title="Kofu AI API", version=APP_VERSION)
 
-# Configuración CORS segura y compatible con los navegadores modernos
+# Configuración CORS restringida a orígenes locales
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

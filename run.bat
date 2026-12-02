@@ -32,7 +32,7 @@ call .\%VENV_DIR%\Scripts\activate.bat
 
 rem 3. Verificar dependencias
 echo Verificando dependencias...
-python -c "import uvicorn" >nul 2>&1
+python -c "import fastapi, uvicorn, docx, pptx, pypdf, bs4, PIL, dotenv" >nul 2>&1
 if %errorlevel% neq 0 (
     echo Las dependencias no estan instaladas en el entorno virtual.
     set /p "RESP=¿Deseas instalarlas ahora desde requirements.txt? (s/n): "
@@ -40,6 +40,11 @@ if %errorlevel% neq 0 (
         if exist "requirements.txt" (
             echo Instalando paquetes...
             pip install -r requirements.txt
+            if !errorlevel! neq 0 (
+                echo ERROR: Fallo la instalacion de dependencias.
+                pause
+                exit /b 1
+            )
         ) else (
             echo ERROR: No se encontro el archivo requirements.txt.
             pause
