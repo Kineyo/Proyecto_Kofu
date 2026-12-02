@@ -4,85 +4,87 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Kofu AI v1.5 // Neural Office System</title>
-  <link rel="icon" type="image/x-icon" href="Uta icon.ico">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="alternate icon" type="image/x-icon" href="favicon.ico">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="app-layout" id="app-layout">
+    <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
 
     <!-- BARRA LATERAL IZQUIERDA -->
-    <aside class="sidebar" id="sidebar">
+    <aside class="sidebar" id="sidebar" aria-label="Barra lateral de navegación">
       <div class="sidebar-top">
         <button class="icon-btn" id="btn-toggle-sidebar" title="Contraer menú (Ctrl+B)" aria-label="Contraer menú">
-          <svg viewBox="0 0 24 24" width="20" height="20">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
             <path fill="currentColor" d="M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z"/>
           </svg>
         </button>
         <div class="brand-badge">
-          <span class="sparkle-dot"></span>
-          <span class="brand-name">Kofu C++</span>
-          <span class="brand-tag">v2.0</span>
+          <span class="sparkle-dot" aria-hidden="true"></span>
+          <span class="brand-name">Kofu AI</span>
+          <span class="brand-tag">v1.5</span>
         </div>
       </div>
 
       <div class="sidebar-actions">
-        <button class="btn-new-chat" id="btn-new-chat">
-          <svg viewBox="0 0 24 24" width="18" height="18">
+        <button class="btn-new-chat" id="btn-new-chat" aria-label="Nueva sesión">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
             <path fill="currentColor" d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
           </svg>
           <span class="hide-when-collapsed">Nueva sesión</span>
         </button>
 
         <div class="search-box hide-when-collapsed">
-          <svg viewBox="0 0 24 24" width="16" height="16" class="search-icon">
+          <svg viewBox="0 0 24 24" width="16" height="16" class="search-icon" aria-hidden="true">
             <path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
           </svg>
-          <input type="text" id="search-chats" placeholder="Filtrar sesiones..." autocomplete="off">
+          <input type="text" id="search-chats" placeholder="Filtrar sesiones..." aria-label="Filtrar sesiones" autocomplete="off">
         </div>
       </div>
 
       <div class="sidebar-section-label hide-when-collapsed">Sesiones Recientes</div>
 
-      <nav class="chat-history-list" id="chat-list" aria-label="Historial de sesiones">
+      <nav class="chat-history-list" id="chat-list" aria-label="Historial de sesiones" role="list">
         <!-- Renderizado dinámicamente por app.js -->
       </nav>
 
       <div class="sidebar-footer">
         <div class="engine-status-card hide-when-collapsed">
           <div class="status-indicator">
-            <span class="status-dot" id="engine-status-dot"></span>
+            <span class="status-dot" id="engine-status-dot" aria-hidden="true"></span>
             <span class="status-label" id="engine-status-text">Verificando motor...</span>
           </div>
-          <button class="mini-btn" id="btn-refresh-models" title="Detectar modelos locales de Ollama">
+          <button class="mini-btn" id="btn-refresh-models" title="Detectar modelos locales de Ollama" aria-label="Sincronizar modelos">
             Sync
           </button>
         </div>
 
         <div class="footer-controls">
-          <button class="footer-btn" id="btn-theme-toggle" title="Cambiar tema claro/oscuro">
-            <svg viewBox="0 0 24 24" width="18" height="18">
+          <button class="footer-btn" id="btn-theme-toggle" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema claro u oscuro">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path fill="currentColor" d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/>
             </svg>
             <span class="hide-when-collapsed">Tema</span>
           </button>
 
-          <button class="footer-btn" id="btn-export-all" title="Respaldar sesiones en JSON">
-            <svg viewBox="0 0 24 24" width="18" height="18">
+          <button class="footer-btn" id="btn-export-all" title="Respaldar sesiones en JSON" aria-label="Respaldar sesiones en JSON">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path fill="currentColor" d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
             </svg>
             <span class="hide-when-collapsed">Backup</span>
           </button>
 
-          <button class="footer-btn" id="btn-import-json" title="Importar respaldo JSON">
-            <svg viewBox="0 0 24 24" width="18" height="18">
+          <button class="footer-btn" id="btn-import-json" title="Importar respaldo JSON" aria-label="Importar respaldo JSON">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path fill="currentColor" d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/>
             </svg>
             <span class="hide-when-collapsed">Importar</span>
           </button>
-          <input type="file" id="file-import-json" accept=".json" hidden>
+          <input type="file" id="file-import-json" accept=".json" hidden aria-hidden="true">
 
-          <button class="footer-btn shutdown-btn-footer" id="btn-shutdown" title="Apagar Servidor Kofu">
-            <svg viewBox="0 0 24 24" width="18" height="18">
+          <button class="footer-btn shutdown-btn-footer" id="btn-shutdown" title="Apagar Servidor Kofu" aria-label="Apagar Servidor Kofu">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path fill="currentColor" d="M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.05.88-3.9 2.29-5.18L5.87 5.17A8.932 8.932 0 0 0 3 12a9 9 0 1 0 18 0c0-2.74-1.23-5.18-3.17-6.83z"/>
             </svg>
             <span class="hide-when-collapsed">Apagar</span>
@@ -96,44 +98,55 @@
       <!-- CABECERA SUPERIOR -->
       <header class="top-navbar">
         <div class="nav-left">
-          <button class="icon-btn mobile-only" id="btn-mobile-menu" aria-label="Abrir menú">
-            <svg viewBox="0 0 24 24" width="20" height="20">
+          <button class="icon-btn mobile-only" id="btn-mobile-menu" aria-label="Abrir menú lateral" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
               <path fill="currentColor" d="M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z"/>
             </svg>
           </button>
 
           <div class="selector-group">
-            <select id="engine-select" class="pill-select" title="Motor de inferencia">
-              <option value="kofu">Kofu C++ Native Engine</option>
+            <select id="engine-select" class="pill-select" title="Motor de inferencia" aria-label="Motor de inferencia">
+              <option value="kofu">Kofu Local Engine</option>
               <option value="ollama">Ollama Direct API</option>
               <option value="simulator">Simulador Offline</option>
             </select>
 
-            <select id="model-select" class="pill-select model-pill" title="Modelo activo">
-              <option value="qwen2.5:7b">⭐ qwen2.5:7b (Recomendado)</option>
-              <option value="qwen2.5-coder:7b">⭐ qwen2.5-coder:7b (Código)</option>
-              <option value="qwen2.5:14b">⭐ qwen2.5:14b (Alta Calidad)</option>
-              <option value="qwen2.5:3b">⭐ qwen2.5:3b (Ligero)</option>
+            <select id="model-select" class="pill-select model-pill" title="Modelo activo" aria-label="Modelo activo">
+              <optgroup label="Familia Qwen">
+                <option value="qwen2.5:7b">qwen2.5:7b (Recomendado)</option>
+                <option value="qwen2.5-coder:7b">qwen2.5-coder:7b (Código)</option>
+                <option value="qwen2.5:14b">qwen2.5:14b (Alta Calidad)</option>
+                <option value="qwen2.5:3b">qwen2.5:3b (Ligero)</option>
+              </optgroup>
+              <optgroup label="Modelos Enfocados">
+                <option value="hf.co/shebxyd/kofu-gemma4-edge">shebxyd/kofu-gemma4-edge (Kofu Gemma 4)</option>
+                <option value="hf.co/shebxyd/kofu-v2-edge">shebxyd/kofu-v2-edge (Kofu v2 Edge)</option>
+                <option value="hf.co/shebxyd/kofu-2b-edge">shebxyd/kofu-2b-edge (Kofu 2B Edge)</option>
+                <option value="hf.co/shebxyd/aura-1b-edge">shebxyd/aura-1b-edge (Aura 1B ES)</option>
+                <option value="hf.co/shebxyd/Kaze-4.7B-A530M-MIT">shebxyd/Kaze-4.7B-A530M-MIT (Kaze MoE)</option>
+                <option value="hf.co/shebxyd/Kaze-Phi4-MoE-MIT">shebxyd/Kaze-Phi4-MoE-MIT (Kaze Phi-4 MoE)</option>
+                <option value="hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF">shebxyd/Qwen3.5-2B-Pentest-Local-GGUF</option>
+              </optgroup>
             </select>
           </div>
         </div>
 
         <div class="nav-center-hubs">
-          <button class="hub-pill-btn qwen-hub-btn" id="btn-models-hub" title="Catálogo y Descargas de la Familia Qwen">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <button class="hub-pill-btn qwen-hub-btn" id="btn-models-hub" title="Catálogo de Modelos Qwen y shebxyd" aria-label="Abrir catálogo de modelos">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <path d="M12 2a8 8 0 0 0-8 8c0 3.2 1.9 6 4.7 7.3.3.1.5.4.5.7v1.5c0 .6.4 1 1 1h3.6c.6 0 1-.4 1-1V18c0-.3.2-.6.5-.7C18.1 16 20 13.2 20 10a8 8 0 0 0-8-8z"/>
               <line x1="9" y1="22" x2="15" y2="22"/>
             </svg>
-            <span>🧠 Modelos Qwen</span>
+            <span class="hub-btn-label">Modelos &amp; Hub</span>
           </button>
 
-          <button class="hub-pill-btn templates-hub-btn" id="btn-templates-hub" title="Descargar Paquetes de Plantillas Oficiales">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <button class="hub-pill-btn templates-hub-btn" id="btn-templates-hub" title="Descargar Paquetes de Plantillas Oficiales" aria-label="Abrir catálogo de plantillas">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
               <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
               <line x1="12" y1="22.08" x2="12" y2="12"/>
             </svg>
-            <span>📦 Plantillas</span>
+            <span class="hub-btn-label">Plantillas</span>
           </button>
         </div>
 
@@ -143,20 +156,27 @@
             <span class="telemetry-pill" id="metric-tokens" title="Tokens estimados">0 tokens</span>
           </div>
 
-          <button class="icon-btn" id="btn-export-md" title="Exportar chat actual a Markdown">
-            <svg viewBox="0 0 24 24" width="19" height="19">
+          <button class="theme-toggle-pill" id="btn-top-theme-toggle" title="Cambiar entre modo oscuro y claro" aria-label="Cambiar tema claro u oscuro" aria-pressed="true">
+            <svg class="theme-icon-svg" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path fill="currentColor" d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5h2v3h-2V2zm0 17h2v3h-2v-3zM2 11h3v2H2v-2zm17 0h3v2h-3v-2zM4.22 5.64l1.41-1.41 2.12 2.12-1.41 1.41-2.12-2.12zm12.02 12.02l1.41-1.41 2.12 2.12-1.41 1.41-2.12-2.12zm1.41-12.02l2.12-2.12 1.41 1.41-2.12 2.12-1.41-1.41zM5.64 17.66l2.12-2.12 1.41 1.41-2.12 2.12-1.41-1.41z"/>
+            </svg>
+            <span class="theme-toggle-label">Claro</span>
+          </button>
+
+          <button class="icon-btn" id="btn-export-md" title="Exportar chat actual a Markdown" aria-label="Exportar chat actual a Markdown">
+            <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
               <path fill="currentColor" d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/>
             </svg>
           </button>
 
-          <button class="icon-btn" id="btn-clear-chat" title="Limpiar mensajes del chat actual">
-            <svg viewBox="0 0 24 24" width="19" height="19">
+          <button class="icon-btn" id="btn-clear-chat" title="Limpiar mensajes del chat actual" aria-label="Limpiar mensajes del chat actual">
+            <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
               <path fill="currentColor" d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
             </svg>
           </button>
 
-          <button class="icon-btn" id="btn-toggle-inspector" title="Ajustes de inferencia y modo">
-            <svg viewBox="0 0 24 24" width="20" height="20">
+          <button class="icon-btn" id="btn-toggle-inspector" title="Ajustes de inferencia y modo" aria-label="Abrir ajustes de inferencia">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
               <path fill="currentColor" d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>
             </svg>
           </button>
@@ -169,7 +189,7 @@
         <div class="welcome-screen" id="welcome-screen">
           <div class="welcome-header">
             <h1 class="gradient-greeting">Hola, ¿qué construimos hoy?</h1>
-            <p class="welcome-subtitle">Kofu C++ Neural Office v2.0 — Generación nativa de documentos Word (.docx) y presentaciones (.pptx) con IA 100% local, offline y alto rendimiento.</p>
+            <p class="welcome-subtitle">Kofu AI Neural Office v1.5 — Generación nativa de documentos Word (.docx) y presentaciones (.pptx) con IA 100% local, offline y privada.</p>
           </div>
 
           <div class="suggestions-grid">
@@ -209,47 +229,48 @@
           <!-- BARRA DE SELECCIÓN DE FORMATO Y PLANTILLAS -->
           <div class="format-bar">
             <div class="format-pill-group">
-              <span class="format-label">Formato:</span>
-              <select id="doc-type-select" class="format-select">
-                <option value="">💬 Chat General</option>
-                <option value="word">📄 Documento Word (.docx)</option>
-                <option value="powerpoint">📊 Presentación PowerPoint (.pptx)</option>
+              <label class="format-label" for="doc-type-select">Formato:</label>
+              <select id="doc-type-select" class="format-select" aria-label="Formato de salida">
+                <option value="">Chat General</option>
+                <option value="word">Documento Word (.docx)</option>
+                <option value="powerpoint">Presentación PowerPoint (.pptx)</option>
               </select>
             </div>
 
             <div class="template-pill-group hidden" id="template-wrapper">
-              <span class="format-label">Plantilla:</span>
-              <select id="template-select" class="template-select">
+              <label class="format-label" for="template-select">Plantilla:</label>
+              <select id="template-select" class="template-select" aria-label="Plantilla de documento">
                 <option value="">Plantilla por defecto</option>
               </select>
             </div>
           </div>
 
           <!-- BARRA DE ARCHIVOS ADJUNTOS LOCALES -->
-          <div class="attachment-bar hidden" id="attachment-bar"></div>
+          <div class="attachment-bar hidden" id="attachment-bar" aria-live="polite"></div>
 
           <div class="composer-input-row">
-            <button class="icon-btn attach-btn" id="btn-attach" title="Adjuntar documento o código (.pdf, .docx, .pptx, .xlsx, .txt, .md, .py, .js, imágenes)">
-              <svg viewBox="0 0 24 24" width="20" height="20">
+            <button class="icon-btn attach-btn" id="btn-attach" title="Adjuntar documento o código (.pdf, .docx, .pptx, .xlsx, .txt, .md, .py, .js, imágenes)" aria-label="Adjuntar archivo">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                 <path fill="currentColor" d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5a2.5 2.5 0 0 1 5 0v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5a2.5 2.5 0 0 0 5 0V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z"/>
               </svg>
             </button>
-            <input type="file" id="file-input" multiple accept=".pdf,.docx,.pptx,.xlsx,.xls,.csv,.txt,.md,.py,.js,.ts,.json,.html,.css,.c,.cpp,.h,.sh,.jpg,.jpeg,.png,.webp" hidden>
+            <input type="file" id="file-input" multiple accept=".pdf,.docx,.pptx,.xlsx,.xls,.csv,.txt,.md,.py,.js,.ts,.json,.html,.css,.c,.cpp,.h,.sh,.jpg,.jpeg,.png,.webp" hidden aria-hidden="true">
 
             <textarea
               id="prompt-input"
               rows="1"
-              placeholder="Escribe el tema de tu documento, presentación o pregunta..."
+              aria-label="Tema del documento, presentación o consulta"
+              placeholder="Escribir el tema del documento, presentación o consulta..."
             ></textarea>
 
-            <button class="action-btn stop-btn hidden" id="btn-stop" title="Detener generación (Esc)">
-              <svg viewBox="0 0 24 24" width="18" height="18">
+            <button class="action-btn stop-btn hidden" id="btn-stop" title="Detener generación (Esc)" aria-label="Detener generación">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                 <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>
               </svg>
             </button>
 
-            <button class="action-btn send-btn" id="btn-send" title="Generar o Enviar (Enter)">
-              <svg viewBox="0 0 24 24" width="18" height="18">
+            <button class="action-btn send-btn" id="btn-send" title="Generar o Enviar (Enter)" aria-label="Enviar mensaje" disabled>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                 <path fill="currentColor" d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
               </svg>
             </button>
@@ -287,7 +308,7 @@
         <div class="control-group hidden" id="api-key-group">
           <label for="input-api-key">Clave API (Gemini / OpenAI)</label>
           <input type="password" id="input-api-key" class="text-input" placeholder="sk-... o AIzaSy...">
-          <small class="control-hint">Se almacena únicamente de manera local en tu navegador.</small>
+          <small class="control-hint">Se almacena únicamente de manera local en el navegador.</small>
         </div>
 
         <div class="control-group">
@@ -351,20 +372,20 @@
   </div>
 
   <!-- MODAL: CENTRO DE DESCARGA DE PLANTILLAS -->
-  <div class="templates-modal-backdrop" id="templatesModalBackdrop">
-    <div class="templates-modal" id="templatesModal">
+  <div class="templates-modal-backdrop" id="templatesModalBackdrop" aria-hidden="true">
+    <div class="templates-modal" id="templatesModal" role="dialog" aria-modal="true" aria-labelledby="templatesModalTitle">
       <div class="templates-modal-header">
         <div class="modal-title-group">
           <div class="modal-title-top">
             <span class="modal-badge">HUB DE RECURSOS</span>
             <span class="modal-badge-count" id="packsCountBadge">11 Paquetes Disponibles</span>
           </div>
-          <h3>📦 Centro de Descarga de Plantillas Oficiales</h3>
+          <h3 id="templatesModalTitle">Centro de Descarga de Plantillas Oficiales</h3>
           <p class="templates-modal-desc">
-            Descarga paquetes de plantillas temáticas (.zip) con un solo clic. Para usarlas en Kofu, descomprime los archivos <code>.dotx</code> en <code>templates/word/</code> y los <code>.potx</code> en <code>templates/powerpoint/</code>.
+            Paquetes de plantillas temáticas (.zip) disponibles en un solo clic. Para utilizarlas en Kofu, descomprimir los archivos <code>.dotx</code> en <code>templates/word/</code> y los <code>.potx</code> en <code>templates/powerpoint/</code>.
           </p>
         </div>
-        <button id="closeTemplatesModal" class="close-panel-btn" title="Cerrar">&times;</button>
+        <button id="closeTemplatesModal" class="close-panel-btn" title="Cerrar" aria-label="Cerrar catálogo de plantillas">&times;</button>
       </div>
       <div class="templates-modal-body">
         <div class="templates-grid" id="templatesGrid">
@@ -375,38 +396,179 @@
   </div>
 
   <!-- MODAL: CENTRO Y CATÁLOGO DE MODELOS QWEN 2.5 -->
-  <div class="templates-modal-backdrop" id="modelsModalBackdrop">
-    <div class="templates-modal models-modal" id="modelsModal">
+  <div class="templates-modal-backdrop" id="modelsModalBackdrop" aria-hidden="true">
+    <div class="templates-modal models-modal" id="modelsModal" role="dialog" aria-modal="true" aria-labelledby="modelsModalTitle">
       <div class="templates-modal-header">
         <div class="modal-title-group">
           <div class="modal-title-top">
             <span class="modal-badge">FAMILIA QWEN 2.5 RECOMENDADA</span>
             <span class="modal-badge-count">100% Offline &amp; Open-Weight</span>
           </div>
-          <h3>🧠 Catálogo Oficial y Descargas: Familia Qwen</h3>
+          <h3 id="modelsModalTitle">Catálogo de Modelos y Librerías</h3>
           <p class="templates-modal-desc">
-            Kofu está optimizado para los modelos de la familia <strong>Qwen 2.5</strong> (Alibaba Cloud) por su excelente redacción en español, formato estructurado Markdown/OpenXML y bajo consumo de VRAM. Descárgalos directamente con Ollama, Hugging Face oficial o versiones GGUF con fine-tuning.
+            Kofu está optimizado para la familia <strong>Qwen 2.5</strong> y modelos enfocados de Hugging Face por su redacción en español, formato estructurado Markdown/OpenXML y bajo consumo de VRAM. Disponibles mediante Ollama, librerías oficiales o versiones GGUF con fine-tuning.
           </p>
         </div>
-        <button id="closeModelsModal" class="close-panel-btn" title="Cerrar">&times;</button>
+        <button id="closeModelsModal" class="close-panel-btn" title="Cerrar" aria-label="Cerrar catálogo de modelos">&times;</button>
       </div>
 
       <!-- Navegación de pestañas -->
-      <div class="models-nav-tabs">
-        <button class="model-nav-tab active" data-tab="tab-ollama">
-          <span>🦙 Ollama (1-Clic Local)</span>
+      <div class="models-nav-tabs" role="tablist" aria-label="Fuentes de modelos">
+        <button class="model-nav-tab active" id="tab-btn-shebxyd" data-tab="tab-shebxyd" role="tab" aria-selected="true" aria-controls="tab-shebxyd">
+          <span>Modelos Enfocados</span>
         </button>
-        <button class="model-nav-tab" data-tab="tab-huggingface">
-          <span>🤗 Hugging Face Oficial</span>
+        <button class="model-nav-tab" id="tab-btn-ollama" data-tab="tab-ollama" role="tab" aria-selected="false" aria-controls="tab-ollama">
+          <span>Ollama (1-Clic Local)</span>
         </button>
-        <button class="model-nav-tab" data-tab="tab-finetuning">
-          <span>⚡ Fine-Tuning &amp; GGUF</span>
+        <button class="model-nav-tab" id="tab-btn-huggingface" data-tab="tab-huggingface" role="tab" aria-selected="false" aria-controls="tab-huggingface">
+          <span>Hugging Face Oficial</span>
+        </button>
+        <button class="model-nav-tab" id="tab-btn-finetuning" data-tab="tab-finetuning" role="tab" aria-selected="false" aria-controls="tab-finetuning">
+          <span>Fine-Tuning &amp; GGUF</span>
         </button>
       </div>
 
       <div class="templates-modal-body">
+        <!-- Pestaña 0: Modelos propios de shebxyd en Hugging Face -->
+        <div class="model-tab-pane active" id="tab-shebxyd" role="tabpanel" aria-labelledby="tab-btn-shebxyd">
+          <div class="models-cards-grid">
+            <div class="model-card featured">
+              <div class="model-card-badge">⭐ KOFU GEMMA 4 EDGE</div>
+              <div class="model-card-header">
+                <h4>shebxyd/kofu-gemma4-edge</h4>
+                <span class="model-size-tag">GGUF · Edge</span>
+              </div>
+              <p class="model-card-desc">Modelo basado en google/gemma-4-E4B-it cuantizado en GGUF para ejecución local en Kofu, programación, lógica y ciberseguridad (ES/EN).</p>
+              <div class="model-code-box">
+                <code>ollama run hf.co/shebxyd/kofu-gemma4-edge</code>
+                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/kofu-gemma4-edge" title="Copiar comando">📋</button>
+              </div>
+              <div class="model-card-actions">
+                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/kofu-gemma4-edge">Seleccionar en Kofu</button>
+                <a href="https://huggingface.co/shebxyd/kofu-gemma4-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
+              </div>
+            </div>
+
+            <div class="model-card">
+              <div class="model-card-badge">KOFU V2 EDGE</div>
+              <div class="model-card-header">
+                <h4>shebxyd/kofu-v2-edge</h4>
+                <span class="model-size-tag">Gemma 2 · 2B</span>
+              </div>
+              <p class="model-card-desc">Basado en google/gemma-2-2b-it en formatos GGUF y Transformers, optimizado para asistentes conversacionales on-device en español e inglés.</p>
+              <div class="model-code-box">
+                <code>ollama run hf.co/shebxyd/kofu-v2-edge</code>
+                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/kofu-v2-edge" title="Copiar comando">📋</button>
+              </div>
+              <div class="model-card-actions">
+                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/kofu-v2-edge">Seleccionar en Kofu</button>
+                <a href="https://huggingface.co/shebxyd/kofu-v2-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
+              </div>
+            </div>
+
+            <div class="model-card">
+              <div class="model-card-badge">KOFU 2B EDGE</div>
+              <div class="model-card-header">
+                <h4>shebxyd/kofu-2b-edge</h4>
+                <span class="model-size-tag">Gemma · 2B</span>
+              </div>
+              <p class="model-card-desc">Basado en google/gemma-2b-it (GGUF / SafeTensors / LiteRT) para ejecución local ligera en dispositivos con baja memoria RAM.</p>
+              <div class="model-code-box">
+                <code>ollama run hf.co/shebxyd/kofu-2b-edge</code>
+                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/kofu-2b-edge" title="Copiar comando">📋</button>
+              </div>
+              <div class="model-card-actions">
+                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/kofu-2b-edge">Seleccionar en Kofu</button>
+                <a href="https://huggingface.co/shebxyd/kofu-2b-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
+              </div>
+            </div>
+
+            <div class="model-card">
+              <div class="model-card-badge">AURA 1B EDGE</div>
+              <div class="model-card-header">
+                <h4>shebxyd/aura-1b-edge</h4>
+                <span class="model-size-tag">Gemma 3 · 1B Q4_K_M</span>
+              </div>
+              <p class="model-card-desc">Basado en google/gemma-3-1b-it con LoRA en español (educación, matemáticas, programación y conversación offline).</p>
+              <div class="model-code-box">
+                <code>ollama run hf.co/shebxyd/aura-1b-edge</code>
+                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/aura-1b-edge" title="Copiar comando">📋</button>
+              </div>
+              <div class="model-card-actions">
+                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/aura-1b-edge">Seleccionar en Kofu</button>
+                <a href="https://huggingface.co/shebxyd/aura-1b-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
+              </div>
+            </div>
+
+            <div class="model-card">
+              <div class="model-card-badge">KAZE MOE · MIT</div>
+              <div class="model-card-header">
+                <h4>shebxyd/Kaze-4.7B-A530M-MIT</h4>
+                <span class="model-size-tag">Qwen2 MoE · MIT</span>
+              </div>
+              <p class="model-card-desc">Modelo Sparse MoE (4.7B totales / 530M activos) con licencia MIT, formato GGUF y SafeTensors optimizado para edge-ai.</p>
+              <div class="model-code-box">
+                <code>ollama run hf.co/shebxyd/Kaze-4.7B-A530M-MIT</code>
+                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/Kaze-4.7B-A530M-MIT" title="Copiar comando">📋</button>
+              </div>
+              <div class="model-card-actions">
+                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/Kaze-4.7B-A530M-MIT">Seleccionar en Kofu</button>
+                <a href="https://huggingface.co/shebxyd/Kaze-4.7B-A530M-MIT" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
+              </div>
+            </div>
+
+            <div class="model-card">
+              <div class="model-card-badge">KAZE PHI-4 MOE · MIT</div>
+              <div class="model-card-header">
+                <h4>shebxyd/Kaze-Phi4-MoE-MIT</h4>
+                <span class="model-size-tag">Phi-4 MoE · MIT</span>
+              </div>
+              <p class="model-card-desc">Modelo MoE basado en microsoft/Phi-4-mini-instruct con sparse-upcycling, UFS streaming y licencia MIT en formato GGUF.</p>
+              <div class="model-code-box">
+                <code>ollama run hf.co/shebxyd/Kaze-Phi4-MoE-MIT</code>
+                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/Kaze-Phi4-MoE-MIT" title="Copiar comando">📋</button>
+              </div>
+              <div class="model-card-actions">
+                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/Kaze-Phi4-MoE-MIT">Seleccionar en Kofu</button>
+                <a href="https://huggingface.co/shebxyd/Kaze-Phi4-MoE-MIT" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
+              </div>
+            </div>
+
+            <div class="model-card">
+              <div class="model-card-badge">PENTEST LOCAL GGUF</div>
+              <div class="model-card-header">
+                <h4>shebxyd/Qwen3.5-2B-Pentest-Local-GGUF</h4>
+                <span class="model-size-tag">Qwen 3.5 · 2B GGUF</span>
+              </div>
+              <p class="model-card-desc">Variante local cuantizada en GGUF orientada a pruebas de seguridad defensiva y análisis técnico offline.</p>
+              <div class="model-code-box">
+                <code>ollama run hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF</code>
+                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF" title="Copiar comando">📋</button>
+              </div>
+              <div class="model-card-actions">
+                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF">Seleccionar en Kofu</button>
+                <a href="https://huggingface.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
+              </div>
+            </div>
+
+            <div class="model-card">
+              <div class="model-card-badge">PERFIL EN HUGGING FACE</div>
+              <div class="model-card-header">
+                <h4>Perfil y Librerías de shebxyd</h4>
+                <span class="model-size-tag">Hugging Face Hub</span>
+              </div>
+              <p class="model-card-desc">Perfil completo en Hugging Face con modelos, librerías, tarjetas de modelo y actualizaciones.</p>
+              <div class="model-card-actions">
+                <a href="https://huggingface.co/shebxyd" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
+                  Abrir huggingface.co/shebxyd ↗
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Pestaña 1: Ollama -->
-        <div class="model-tab-pane active" id="tab-ollama">
+        <div class="model-tab-pane" id="tab-ollama" role="tabpanel" aria-labelledby="tab-btn-ollama" hidden>
           <div class="models-cards-grid">
             <div class="model-card featured">
               <div class="model-card-badge">⭐ RECOMENDADO PRINCIPAL</div>
@@ -501,7 +663,7 @@
         </div>
 
         <!-- Pestaña 2: Hugging Face Oficial -->
-        <div class="model-tab-pane" id="tab-huggingface">
+        <div class="model-tab-pane" id="tab-huggingface" role="tabpanel" aria-labelledby="tab-btn-huggingface" hidden>
           <div class="models-cards-grid">
             <div class="model-card">
               <div class="model-card-badge">OFICIAL SAFETENSORS</div>
@@ -565,7 +727,7 @@
                 <h4>Colección Oficial Qwen 2.5</h4>
                 <span class="model-size-tag">0.5B a 72B</span>
               </div>
-              <p class="model-card-desc">Explora la colección completa oficial en Hugging Face: modelos base, instruct, matemáticos y multimodales.</p>
+              <p class="model-card-desc">Colección completa oficial en Hugging Face: modelos base, instruct, matemáticos y multimodales.</p>
               <div class="model-card-actions">
                 <a href="https://huggingface.co/collections/Qwen/qwen25-66e2f12258ff0ad1c9119c81" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
                   Ver Colección Completa 🤗 ↗
@@ -576,7 +738,7 @@
         </div>
 
         <!-- Pestaña 3: Fine-Tuning & GGUF -->
-        <div class="model-tab-pane" id="tab-finetuning">
+        <div class="model-tab-pane" id="tab-finetuning" role="tabpanel" aria-labelledby="tab-btn-finetuning" hidden>
           <div class="models-cards-grid">
             <div class="model-card featured">
               <div class="model-card-badge">GGUF // CUANTIZADO</div>
@@ -644,7 +806,7 @@
                 <h4>Modelos Fine-Tuning de la Comunidad</h4>
                 <span class="model-size-tag">Hugging Face Hub</span>
               </div>
-              <p class="model-card-desc">Explora cientos de variantes afinadas por la comunidad (médicas, legales, académicas y creativas) basadas en Qwen 2.5.</p>
+              <p class="model-card-desc">Variantes y librerías afinadas por la comunidad (médicas, legales, académicas y creativas) basadas en Qwen 2.5.</p>
               <div class="model-card-actions">
                 <a href="https://huggingface.co/models?search=qwen2.5-instruct" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
                   Explorar Modelos Fine-Tuned 🤗 ↗
@@ -656,6 +818,26 @@
       </div>
     </div>
   </div>
+
+  <!-- MODAL DE CONFIRMACIÓN ACCESIBLE -->
+  <div class="templates-modal-backdrop" id="confirmModalBackdrop" aria-hidden="true">
+    <div class="templates-modal confirm-modal" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+      <div class="templates-modal-header">
+        <div class="modal-title-group">
+          <h3 id="confirmModalTitle">Confirmar acción</h3>
+          <p class="templates-modal-desc" id="confirmModalMessage"></p>
+        </div>
+        <button id="closeConfirmModal" class="close-panel-btn" title="Cerrar" aria-label="Cerrar confirmación">&times;</button>
+      </div>
+      <div class="confirm-modal-actions">
+        <button class="btn-secondary" id="confirmModalCancel">Cancelar</button>
+        <button class="btn-primary" id="confirmModalOk">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONTENEDOR DE NOTIFICACIONES TOAST -->
+  <div class="toast-container" id="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <script src="app.js"></script>
 </body>
