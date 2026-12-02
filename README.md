@@ -1,7 +1,7 @@
 # Kofu v1.5
 
 <p align="center">
-  <img src="assets/banner kofu2.jpeg" alt="Banner Kofu" width="80%" style="border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.5);">
+  <img src="assets/banner.png" alt="Banner Kofu" width="80%" style="border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.5);">
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/CSS3-1572B6?style=for-the-badge&logo=css3&logoColor=white" alt="CSS3">
   <img src="https://img.shields.io/badge/Ollama-Offline%20LLM-000000?style=for-the-badge&logo=ollama&logoColor=white" alt="Ollama">
   <img src="https://img.shields.io/badge/Microsoft%20Office-DOCX%20%7C%20PPTX-D83B01?style=for-the-badge&logo=microsoftoffice&logoColor=white" alt="OpenXML">
-  <img src="https://img.shields.io/badge/License-MIT-00f5d4?style=for-the-badge&logoColor=black" alt="MIT License">
+  <img src="https://img.shields.io/badge/License-AGPL%20v3-00f5d4?style=for-the-badge&logoColor=black" alt="AGPL v3 License">
   <img src="https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%20%7C%20macOS-7928CA?style=for-the-badge" alt="Platforms">
 </p>
 
@@ -429,16 +429,17 @@ Kofu integra un motor de extracción y lectura de documentos local de alta veloc
   - Nueva interfaz futurista con estética cibernética, telemetría y controles en caliente.
   - Eliminación de más de 5 GB de librerías innecesarias de Deep Learning para un arranque ultraligero.
   - Protección estricta contra *Path Traversal* y lectura indebida de archivos.
-  - Licencia de código abierto estandarizada bajo **MIT**.
+  - Licencia de código abierto estandarizada bajo **GNU AGPL v3.0**.
 
 ---
 
 ## 🛡️ Licencia y Términos de Uso
 
-Kofu es un proyecto de código abierto publicado bajo los términos de la **Licencia MIT**.
+Kofu es un proyecto de código abierto publicado bajo los términos de la **GNU Affero General Public License v3.0 (AGPL-3.0)**.
 
 - **Uso y Estudio**: Eres libre de descargar, utilizar, inspeccionar y modificar el código para tus propios proyectos personales, educativos o comerciales.
-- **Atribución Requerida**: Cualquier distribución o derivado del código debe mantener el aviso de copyright y crédito al autor original.
+- **Copyleft y Forks Abiertos**: Cualquier modificación redistribuida o desplegada en red (incluyendo forks o servicios web derivados) debe mantenerse bajo la misma licencia **AGPL-3.0** y ofrecer acceso al código fuente completo.
+- **Modelos de IA**: Los pesos de los modelos externos o propios en Hugging Face conservan sus respectivas licencias (por ejemplo, `MIT` o `Gemma License`).
 - **Sin Garantías**: El software se proporciona "tal cual" (*AS IS*), sin garantías de ningún tipo.
 
 Para más información, consulta el archivo [`LICENSE`](LICENSE).
