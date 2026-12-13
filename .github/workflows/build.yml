@@ -248,9 +248,16 @@ jobs:
       - name: Package into RAR (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install rar
+          RAR_PATH=$(curl -fsSL https://www.rarlab.com/download.htm | grep -oE 'rar/rarmacos-arm-[0-9]+\.tar\.gz' | head -n 1 || true)
+          if [ -z "$RAR_PATH" ]; then
+            RAR_PATH="rar/rarmacos-arm-723.tar.gz"
+          fi
+          curl -fsSL "https://www.rarlab.com/${RAR_PATH}" -o /tmp/rarmacos.tar.gz
+          tar -xzf /tmp/rarmacos.tar.gz -C /tmp
+          xattr -dr com.apple.quarantine /tmp/rar 2>/dev/null || true
+          chmod +x /tmp/rar/rar
           cd dist/kofu
-          rar a -m5 -r ../../${{ matrix.artifact_name }}.rar .
+          /tmp/rar/rar a -m5 -r ../../${{ matrix.artifact_name }}.rar .
 
       - name: Package into RAR (Windows)
         if: runner.os == 'Windows'
