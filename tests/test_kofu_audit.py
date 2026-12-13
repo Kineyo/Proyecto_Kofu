@@ -173,7 +173,8 @@ def test_office_agent_word_with_real_dotx_template(tmp_path):
     assert "Punto uno" in all_text
     assert len(doc.tables) >= 1
     assert doc.tables[0].cell(0, 0).text.strip() == "Métrica"
-    assert doc.tables[0].cell(1, 1).text.strip() == "OK"
+    assert doc.tables[0].cell(1, 1).text.strip() == "100%"
+    assert doc.tables[0].cell(2, 1).text.strip() == "OK"
 
 
 def test_office_agent_pptx_with_real_potx_template(tmp_path):
@@ -204,7 +205,11 @@ def test_office_agent_pptx_with_real_potx_template(tmp_path):
     assert len(prs.slides) == 2
     slide_texts = [" ".join(sh.text for sh in s.shapes if sh.has_text_frame) for s in prs.slides]
     assert "Presentación Kofu" in slide_texts[0]
+    assert "Versión 1.5" in slide_texts[0]
     assert "Agenda" in slide_texts[1]
+    assert "Seguridad" in slide_texts[1]
+    assert "Rendimiento" in slide_texts[1]
+    assert "UX" in slide_texts[1]
 
 
 # ---------------------------------------------------------------------------
@@ -354,3 +359,27 @@ def test_files_digest_contained_and_418(client):
             assert res_418.status_code == 418
     finally:
         sample.unlink(missing_ok=True)
+
+
+def test_generate_json_uses_pydantic_schema_format():
+    from pydantic import BaseModel
+    from ollama_client import OllamaEngine
+
+    class DummyOutline(BaseModel):
+        title: str
+
+    client = OllamaEngine()
+    captured_format = {}
+
+    def fake_generate(*args, **kwargs):
+        captured_format["value"] = kwargs.get("format")
+        return '{"title": "OK"}'
+
+    with patch.object(client, "resolve_model", return_value="dummy-model"), patch.object(
+        client, "_generate", side_effect=fake_generate
+    ):
+        result, model = client.generate_json("Genera", schema_model=DummyOutline)
+        assert model == "dummy-model"
+        assert result.title == "OK"
+        assert captured_format["value"] == DummyOutline.model_json_schema()
+

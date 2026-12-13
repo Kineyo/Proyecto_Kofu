@@ -3,9 +3,12 @@
 AIAssistant para Kofu v1.5
 Orquestación central: Razonamiento, ingesta offline de documentos y generación ofimática.
 """
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
+import tempfile
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -15,7 +18,7 @@ from pydantic import BaseModel, Field
 from file_processor import FileProcessor
 from knowledge_base import KnowledgeBase
 from office_agent import OfficeAgent, OUTPUT_DIR, ARCHIVOS_DIR, TEMPLATES_DIR
-from ollama_client import NoModelAvailableError
+from ollama_client import GenerationCancelledError, NoModelAvailableError
 from paths import CACHE_DIR, PACKAGES_DIR
 from reasoning import ChainOfThought, HybridReasoningEngine, ReasoningStep, query_external_llm_fallback
 from sanitization import SanitizadorEntrada, TypoCorrector
@@ -57,6 +60,40 @@ class AIAssistant:
         self.knowledge_base = KnowledgeBase()
         self.reasoning_engine = HybridReasoningEngine(use_ollama=use_ollama)
         self.chain_of_thought = ChainOfThought()
+        self._zip_index_lock = threading.Lock()
+        self._zip_template_index: Dict[str, Path] = {}
+        self._zip_template_members: Dict[str, str] = {}
+        self._zip_index_stamp: Optional[Tuple[Tuple[str, int], ...]] = None
+
+    @staticmethod
+    def _check_cancelled(cancel_event: Optional[threading.Event]) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelledError("Generación cancelada por el usuario.")
+
+    @staticmethod
+    def _ensure_min_ctx_for_source(
+        options: Optional[Dict[str, Any]],
+        source_text: Optional[str],
+        min_ctx: int = 8192,
+        threshold: int = 1000,
+    ) -> Optional[Dict[str, Any]]:
+        if not source_text or len(source_text) <= threshold:
+            return options
+        opts = dict(options or {})
+        try:
+            cur = int(opts.get("num_ctx") or 0)
+        except (TypeError, ValueError):
+            cur = 0
+        opts["num_ctx"] = max(cur, min_ctx)
+        return opts
+
+    @staticmethod
+    def _get_max_workers() -> int:
+        try:
+            val = int(os.getenv("KOFU_MAX_WORKERS", "1"))
+            return max(1, min(val, 8))
+        except ValueError:
+            return 1
 
     @staticmethod
     def _permite_internet(modo: str) -> bool:
@@ -118,6 +155,47 @@ class AIAssistant:
         )
         return response, steps
 
+    def prepare_stream_model(self, modo: str = "local", model: Optional[str] = None) -> Optional[str]:
+        if self._permite_internet(modo):
+            return model
+        ollama = self.reasoning_engine.ollama_engine
+        if ollama is None:
+            raise NoModelAvailableError()
+        return ollama.resolve_model(model)
+
+    def stream_chat(
+        self,
+        user_input: str,
+        direct: bool = False,
+        modo: str = "local",
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
+        stream_cb: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[str, List[ReasoningStep], Optional[str]]:
+        entrada = self._preparar_entrada(user_input)
+        allow_ext = self._permite_internet(modo)
+        if direct:
+            return self.reasoning_engine.stream_direct_reason(
+                entrada,
+                allow_external=allow_ext,
+                model=model,
+                api_key=api_key,
+                options=options,
+                stream_cb=stream_cb,
+                cancel_event=cancel_event,
+            )
+        return self.reasoning_engine.stream_reason(
+            entrada,
+            allow_external=allow_ext,
+            model=model,
+            api_key=api_key,
+            options=options,
+            stream_cb=stream_cb,
+            cancel_event=cancel_event,
+        )
+
     def _call_llm_text(
         self,
         prompt: str,
@@ -128,7 +206,9 @@ class AIAssistant:
         options: Optional[Dict[str, Any]] = None,
         default_num_predict: int = 2048,
         default_num_ctx: int = 8192,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
+        self._check_cancelled(cancel_event)
         opts = dict(options or {})
         opts.setdefault("num_predict", default_num_predict)
         opts.setdefault("num_ctx", default_num_ctx)
@@ -144,23 +224,31 @@ class AIAssistant:
                     model=model,
                     system_prompt=eff_system,
                     options=opts,
+                    cancel_event=cancel_event,
                 )
+                self._check_cancelled(cancel_event)
                 self.reasoning_engine._set_last_model(modelo)
                 return texto.strip()
+            except GenerationCancelledError:
+                raise
             except NoModelAvailableError:
+                self._check_cancelled(cancel_event)
                 if not self._permite_internet(modo):
                     raise
             except Exception:
+                self._check_cancelled(cancel_event)
                 if not self._permite_internet(modo):
                     raise
 
+        self._check_cancelled(cancel_event)
         if self._permite_internet(modo):
             online_res = query_external_llm_fallback(
                 prompt,
                 api_key=api_key,
                 system_prompt=eff_system,
-                temperature=float(opts.get("temperature", 0.7)),
+                temperature=float(opts.get("temperature") if opts.get("temperature") is not None else 0.7),
             )
+            self._check_cancelled(cancel_event)
             if online_res:
                 return online_res
 
@@ -189,19 +277,26 @@ class AIAssistant:
         api_key: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
         progress_cb: ProgressCallback = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
+        self._check_cancelled(cancel_event)
         chunks = self._chunk_text(source_content, chunk_size=5000, overlap=300)
         if len(chunks) == 1:
             return source_content
 
-        summaries: List[str] = []
-        for idx, chunk in enumerate(chunks, start=1):
-            pct = 10 + int(15 * (idx / len(chunks)))
-            self._emit_progress(progress_cb, "map", pct, f"Analizando fragmento {idx}/{len(chunks)} del documento fuente...")
+        total_chunks = len(chunks)
+        summaries: List[Optional[str]] = [None] * total_chunks
+        progress_lock = threading.Lock()
+        completed_count = 0
+
+        def process_chunk(i: int, chunk_text: str) -> Tuple[int, str]:
+            nonlocal completed_count
+            self._check_cancelled(cancel_event)
+            idx = i + 1
             prompt = (
                 f"Extrae los datos clave, hechos, cifras y conceptos relevantes sobre '{focus}' "
-                f"del siguiente fragmento ({idx}/{len(chunks)}). Sé preciso y conciso.\n\n"
-                f"FRAGMENTO:\n{chunk}"
+                f"del siguiente fragmento ({idx}/{total_chunks}). Sé preciso y conciso.\n\n"
+                f"FRAGMENTO:\n{chunk_text}"
             )
             summary = self._call_llm_text(
                 prompt,
@@ -212,10 +307,44 @@ class AIAssistant:
                 options=options,
                 default_num_predict=1024,
                 default_num_ctx=8192,
+                cancel_event=cancel_event,
             )
-            summaries.append(f"[Parte {idx}]\n{summary}")
+            self._check_cancelled(cancel_event)
+            with progress_lock:
+                completed_count += 1
+                pct = 10 + int(15 * (completed_count / total_chunks))
+                self._emit_progress(
+                    progress_cb,
+                    "map",
+                    pct,
+                    f"Analizando fragmento {completed_count}/{total_chunks} del documento fuente...",
+                )
+            return i, f"[Parte {idx}]\n{summary}"
 
-        return "\n\n".join(summaries)
+        max_workers = self._get_max_workers()
+        if max_workers > 1 and total_chunks > 1:
+            executor = ThreadPoolExecutor(max_workers=min(max_workers, total_chunks), thread_name_prefix="kofu-map")
+            futures = [executor.submit(process_chunk, i, ch) for i, ch in enumerate(chunks)]
+            try:
+                for fut in as_completed(futures):
+                    self._check_cancelled(cancel_event)
+                    pos, text = fut.result()
+                    summaries[pos] = text
+            except Exception:
+                for fut in futures:
+                    fut.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
+            else:
+                executor.shutdown(wait=True)
+        else:
+            for i, ch in enumerate(chunks):
+                self._check_cancelled(cancel_event)
+                pos, text = process_chunk(i, ch)
+                summaries[pos] = text
+
+        self._check_cancelled(cancel_event)
+        return "\n\n".join(s for s in summaries if s is not None)
 
     def research_topic(
         self,
@@ -227,11 +356,13 @@ class AIAssistant:
         source_content: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
         progress_cb: ProgressCallback = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
         """
         Genera el contenido para el documento o presentación.
         Si se provee source_content extenso, aplica Map-Reduce antes de sintetizar.
         """
+        self._check_cancelled(cancel_event)
         self._emit_progress(progress_cb, "research", 10, f"Investigando y estructurando '{topic}'...")
         prepared_source = source_content
         if source_content and len(source_content) > 6000:
@@ -243,7 +374,11 @@ class AIAssistant:
                 api_key=api_key,
                 options=options,
                 progress_cb=progress_cb,
+                cancel_event=cancel_event,
             )
+
+        self._check_cancelled(cancel_event)
+        eff_options = self._ensure_min_ctx_for_source(options, prepared_source)
 
         if prepared_source:
             prompt = (
@@ -264,10 +399,43 @@ class AIAssistant:
             modo=modo,
             model=model,
             api_key=api_key,
-            options=options,
+            options=eff_options,
             default_num_predict=3072,
             default_num_ctx=8192,
+            cancel_event=cancel_event,
         )
+
+    def _get_zip_template_index(self) -> Tuple[Dict[str, Path], Dict[str, str]]:
+        if not PACKAGES_DIR.exists():
+            return {}, {}
+        zips = sorted(PACKAGES_DIR.glob("*.zip"))
+        stamp = tuple((str(zp), zp.stat().st_mtime_ns) for zp in zips if zp.exists())
+        with self._zip_index_lock:
+            if self._zip_index_stamp == stamp:
+                return self._zip_template_index, self._zip_template_members
+            index: Dict[str, Path] = {}
+            members: Dict[str, str] = {}
+            for zp in zips:
+                try:
+                    with zipfile.ZipFile(zp, "r") as zf:
+                        names = zf.namelist()
+                        if len(names) > 1000:
+                            continue
+                        for member in names:
+                            norm = member.replace("\\", "/")
+                            member_base = os.path.basename(norm)
+                            if not member_base or ".." in Path(norm).parts:
+                                continue
+                            key = member_base.lower()
+                            if key not in index:
+                                index[key] = zp
+                                members[key] = member
+                except Exception:
+                    continue
+            self._zip_template_index = index
+            self._zip_template_members = members
+            self._zip_index_stamp = stamp
+            return self._zip_template_index, self._zip_template_members
 
     def _resolve_template_path(self, folder: str, template: Optional[str], default_exts: List[str]) -> Optional[str]:
         if not template:
@@ -293,27 +461,56 @@ class AIAssistant:
             if cand_path.is_relative_to(folder_dir) and cand_path.exists() and cand_path.is_file():
                 return str(cand_path)
 
-        # Buscar en paquetes ZIP de templates/packages/*.zip y extraer bajo demanda a CACHE_DIR
+        # Buscar en índice O(1) de paquetes ZIP de templates/packages/*.zip y extraer bajo demanda a CACHE_DIR
         if PACKAGES_DIR.exists():
-            cand_lowers = {c.lower() for c in candidates}
-            cache_dir = (CACHE_DIR / "templates" / folder).resolve()
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            for zip_path in sorted(PACKAGES_DIR.glob("*.zip")):
-                try:
-                    with zipfile.ZipFile(zip_path, "r") as zf:
-                        for member in zf.namelist():
-                            member_base = os.path.basename(member.replace("\\", "/"))
-                            if not member_base or ".." in Path(member.replace("\\", "/")).parts:
-                                continue
-                            if member_base.lower() in cand_lowers:
-                                dest = (cache_dir / member_base).resolve()
-                                if not dest.is_relative_to(cache_dir):
+            zip_index, zip_members = self._get_zip_template_index()
+            if zip_index:
+                cache_dir = (CACHE_DIR / "templates" / folder).resolve()
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                for cand in candidates:
+                    key = cand.lower()
+                    if key in zip_index:
+                        zip_path = zip_index[key]
+                        member = zip_members[key]
+                        member_base = os.path.basename(member.replace("\\", "/"))
+                        dest = (cache_dir / member_base).resolve()
+                        if not dest.is_relative_to(cache_dir):
+                            continue
+                        with self._zip_index_lock:
+                            if not dest.exists():
+                                tmp_path = None
+                                try:
+                                    max_zip_entries = 1000
+                                    max_extract_bytes = 50 * 1024 * 1024  # 50 MB
+                                    with zipfile.ZipFile(zip_path, "r") as zf:
+                                        infos = zf.infolist()
+                                        if len(infos) > max_zip_entries:
+                                            continue
+                                        info = zf.getinfo(member)
+                                        if info.file_size > max_extract_bytes:
+                                            continue
+                                        buf = bytearray()
+                                        total_read = 0
+                                        with zf.open(info, "r") as member_stream:
+                                            while True:
+                                                chunk = member_stream.read(65536)
+                                                if not chunk:
+                                                    break
+                                                total_read += len(chunk)
+                                                if total_read > max_extract_bytes:
+                                                    raise ValueError("ZIP member exceeds decompressed size limit")
+                                                buf.extend(chunk)
+                                    fd, tmp_name = tempfile.mkstemp(prefix=f".{member_base}.", suffix=".tmp", dir=str(cache_dir))
+                                    tmp_path = Path(tmp_name)
+                                    with os.fdopen(fd, "wb") as tmp_file:
+                                        tmp_file.write(bytes(buf))
+                                    os.replace(str(tmp_path), str(dest))
+                                    tmp_path = None
+                                except Exception:
+                                    if tmp_path is not None:
+                                        tmp_path.unlink(missing_ok=True)
                                     continue
-                                if not dest.exists():
-                                    dest.write_bytes(zf.read(member))
-                                return str(dest)
-                except Exception:
-                    continue
+                        return str(dest)
 
         return None
 
@@ -326,7 +523,10 @@ class AIAssistant:
         model: Optional[str],
         api_key: Optional[str],
         options: Optional[Dict[str, Any]],
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
+        self._check_cancelled(cancel_event)
+        eff_options = self._ensure_min_ctx_for_source(options, context_text)
         prompt_json = (
             f"Diseña una presentación ejecutiva de alta calidad (estilo {theme}) sobre '{topic}'.\n"
             "Devuelve ÚNICAMENTE un objeto JSON válido con la clave 'slides', siendo una lista de 6 a 12 objetos.\n"
@@ -347,10 +547,12 @@ class AIAssistant:
                     model=model,
                     system_prompt="Eres un diseñador de presentaciones ejecutivas. Devuelve únicamente JSON válido.",
                     num_predict=3072,
-                    num_ctx=8192,
+                    num_ctx=4096,
                     max_retries=2,
-                    options=options,
+                    options=eff_options,
+                    cancel_event=cancel_event,
                 )
+                self._check_cancelled(cancel_event)
                 self.reasoning_engine._set_last_model(modelo)
                 slides_out: List[Dict[str, Any]] = []
                 for idx, s in enumerate(outline.slides):
@@ -363,17 +565,27 @@ class AIAssistant:
                         "notes": s.notes,
                     })
                 return slides_out
-            except NoModelAvailableError:
+            except (NoModelAvailableError, GenerationCancelledError) as exc:
+                if isinstance(exc, GenerationCancelledError):
+                    raise
                 if not self._permite_internet(modo):
                     raise
             except Exception:
+                self._check_cancelled(cancel_event)
                 if not self._permite_internet(modo):
                     pass
 
         # Fallback estructurado desde texto/online
+        self._check_cancelled(cancel_event)
         if not context_text.strip():
             context_text = self.research_topic(
-                topic, modo=modo, model=model, api_key=api_key, style=theme, options=options
+                topic,
+                modo=modo,
+                model=model,
+                api_key=api_key,
+                style=theme,
+                options=eff_options,
+                cancel_event=cancel_event,
             )
 
         slides: List[Dict[str, Any]] = [
@@ -401,7 +613,9 @@ class AIAssistant:
         source_content: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
         progress_cb: ProgressCallback = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
+        self._check_cancelled(cancel_event)
         self._emit_progress(progress_cb, "init", 5, f"Iniciando presentación sobre '{topic}'...")
 
         context_text = ""
@@ -414,6 +628,7 @@ class AIAssistant:
                 api_key=api_key,
                 options=options,
                 progress_cb=progress_cb,
+                cancel_event=cancel_event,
             )
         else:
             context_text = self.research_topic(
@@ -424,8 +639,10 @@ class AIAssistant:
                 style=theme,
                 options=options,
                 progress_cb=progress_cb,
+                cancel_event=cancel_event,
             )
 
+        self._check_cancelled(cancel_event)
         self._emit_progress(progress_cb, "planning", 55, "Estructurando diapositivas...")
         slides = self._plan_presentation_slides(
             topic=topic,
@@ -435,23 +652,26 @@ class AIAssistant:
             model=model,
             api_key=api_key,
             options=options,
+            cancel_event=cancel_event,
         )
 
+        self._check_cancelled(cancel_event)
         safe_filename = self.sanitizador.sanitizar_nombre_archivo(
             filename or f"presentacion_{topic[:30].replace(' ', '_')}.pptx"
         )
-        if not safe_filename.endswith(".pptx"):
+        if not safe_filename.lower().endswith(".pptx"):
             safe_filename += ".pptx"
 
         out = output_path or str(OUTPUT_DIR / safe_filename)
-        Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
-
         template_path = self._resolve_template_path("powerpoint", template, [".potx", ".pptx", ".potm", ".pptm"])
         if not template_path:
             for s in slides:
                 s.setdefault("background", True)
 
+        self._check_cancelled(cancel_event)
+        Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
         self._emit_progress(progress_cb, "building", 85, "Construyendo archivo PowerPoint (.pptx)...")
+        self._check_cancelled(cancel_event)
         result = self.office_agent.create_powerpoint(out, slides, template_path=template_path, theme=theme)
         result["filename"] = Path(out).name
         self._emit_progress(progress_cb, "done", 100, "Presentación completada.")
@@ -465,11 +685,14 @@ class AIAssistant:
         modo: str,
         model: Optional[str],
         options: Optional[Dict[str, Any]],
+        cancel_event: Optional[threading.Event] = None,
     ) -> Optional[DocumentOutline]:
+        self._check_cancelled(cancel_event)
         ollama = self.reasoning_engine.ollama_engine
         if ollama is None:
             return None
 
+        eff_options = self._ensure_min_ctx_for_source(options, source_summary)
         ref_block = f"\n\nMATERIAL DE REFERENCIA:\n{source_summary[:8000]}" if source_summary else ""
         prompt = (
             f"Diseña la estructura de un documento profesional (tono {style}) sobre '{topic}'.\n"
@@ -489,17 +712,22 @@ class AIAssistant:
                 model=model,
                 system_prompt="Eres un arquitecto editorial. Devuelve únicamente JSON válido.",
                 num_predict=1536,
-                num_ctx=8192,
+                num_ctx=4096,
                 max_retries=2,
-                options=options,
+                options=eff_options,
+                cancel_event=cancel_event,
             )
+            self._check_cancelled(cancel_event)
             self.reasoning_engine._set_last_model(modelo)
             return outline
-        except NoModelAvailableError:
+        except (NoModelAvailableError, GenerationCancelledError) as exc:
+            if isinstance(exc, GenerationCancelledError):
+                raise
             if not self._permite_internet(modo):
                 raise
             return None
         except Exception:
+            self._check_cancelled(cancel_event)
             return None
 
     def create_document(
@@ -515,7 +743,9 @@ class AIAssistant:
         source_content: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
         progress_cb: ProgressCallback = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
+        self._check_cancelled(cancel_event)
         self._emit_progress(progress_cb, "init", 5, f"Iniciando documento sobre '{topic}'...")
 
         prepared_source: Optional[str] = None
@@ -528,8 +758,10 @@ class AIAssistant:
                 api_key=api_key,
                 options=options,
                 progress_cb=progress_cb,
+                cancel_event=cancel_event,
             )
 
+        self._check_cancelled(cancel_event)
         self._emit_progress(progress_cb, "outline", 25, "Diseñando esquema del documento...")
         outline = self._plan_document_outline(
             topic=topic,
@@ -538,18 +770,27 @@ class AIAssistant:
             modo=modo,
             model=model,
             options=options,
+            cancel_event=cancel_event,
         )
 
+        self._check_cancelled(cancel_event)
         content: List[Dict[str, Any]] = []
         if outline is not None:
             content.append({"type": "document_title", "text": outline.title or topic})
             content.append({"type": "document_subtitle", "text": outline.subtitle or "Informe y Análisis"})
 
-            prev_summary = ""
             total_sec = len(outline.sections)
-            for idx, sec in enumerate(outline.sections, start=1):
-                pct = 30 + int(55 * (idx / max(1, total_sec)))
-                self._emit_progress(progress_cb, "writing", pct, f"Redactando sección {idx}/{total_sec}: {sec.heading}")
+            section_bodies: List[Optional[str]] = [None] * total_sec
+            progress_lock = threading.Lock()
+            completed_count = 0
+
+            def write_section(i: int, sec: DocumentSectionPlan) -> Tuple[int, str]:
+                nonlocal completed_count
+                self._check_cancelled(cancel_event)
+                prev_summary = ""
+                if i > 0:
+                    prev_sec = outline.sections[i - 1]
+                    prev_summary = f"{prev_sec.heading}: " + ", ".join(prev_sec.key_points[:3])
 
                 points_str = "\n".join(f"- {p}" for p in sec.key_points)
                 table_hint = (
@@ -567,18 +808,54 @@ class AIAssistant:
                     "Usa Markdown limpio (párrafos desarrollados, subencabezados ### si aplica, listas con viñetas - ). "
                     "No repitas el título principal de la sección al inicio."
                 )
+                sec_options = self._ensure_min_ctx_for_source(options, prepared_source)
                 sec_body = self._call_llm_text(
                     sec_prompt,
                     modo=modo,
                     model=model,
                     api_key=api_key,
-                    options=options,
+                    options=sec_options,
                     default_num_predict=2048,
                     default_num_ctx=8192,
+                    cancel_event=cancel_event,
                 )
+                self._check_cancelled(cancel_event)
+                with progress_lock:
+                    completed_count += 1
+                    pct = 30 + int(55 * (completed_count / max(1, total_sec)))
+                    self._emit_progress(
+                        progress_cb,
+                        "writing",
+                        pct,
+                        f"Redactando sección {completed_count}/{total_sec}: {sec.heading}",
+                    )
+                return i, sec_body
+
+            max_workers = self._get_max_workers()
+            if max_workers > 1 and total_sec > 1:
+                executor = ThreadPoolExecutor(max_workers=min(max_workers, total_sec), thread_name_prefix="kofu-doc")
+                futures = [executor.submit(write_section, i, sec) for i, sec in enumerate(outline.sections)]
+                try:
+                    for fut in as_completed(futures):
+                        self._check_cancelled(cancel_event)
+                        pos, body = fut.result()
+                        section_bodies[pos] = body
+                except Exception:
+                    for fut in futures:
+                        fut.cancel()
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    raise
+                else:
+                    executor.shutdown(wait=True)
+            else:
+                for i, sec in enumerate(outline.sections):
+                    self._check_cancelled(cancel_event)
+                    pos, body = write_section(i, sec)
+                    section_bodies[pos] = body
+
+            for i, sec in enumerate(outline.sections):
                 content.append({"type": "heading", "text": sec.heading, "level": 2})
-                content.append({"type": "paragraph", "text": sec_body})
-                prev_summary = f"{sec.heading}: " + ", ".join(sec.key_points[:3])
+                content.append({"type": "paragraph", "text": section_bodies[i] or ""})
         else:
             research = self.research_topic(
                 topic,
@@ -589,6 +866,7 @@ class AIAssistant:
                 source_content=prepared_source,
                 options=options,
                 progress_cb=progress_cb,
+                cancel_event=cancel_event,
             )
             content = [
                 {"type": "document_title", "text": topic},
@@ -608,18 +886,20 @@ class AIAssistant:
                 else:
                     content.append({"type": "paragraph", "text": sec})
 
+        self._check_cancelled(cancel_event)
         safe_filename = self.sanitizador.sanitizar_nombre_archivo(
             filename or f"documento_{topic[:30].replace(' ', '_')}.docx"
         )
-        if not safe_filename.endswith(".docx"):
+        if not safe_filename.lower().endswith(".docx"):
             safe_filename += ".docx"
 
         out = output_path or str(OUTPUT_DIR / safe_filename)
-        Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
-
         template_path = self._resolve_template_path("word", template, [".dotx", ".docx", ".docm"])
 
+        self._check_cancelled(cancel_event)
+        Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
         self._emit_progress(progress_cb, "building", 90, "Construyendo archivo Word (.docx)...")
+        self._check_cancelled(cancel_event)
         result = self.office_agent.create_word_document(out, content, template_path=template_path, style=style)
         result["filename"] = Path(out).name
         self._emit_progress(progress_cb, "done", 100, "Documento completado.")

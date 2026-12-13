@@ -8,6 +8,11 @@ import re
 from pathlib import Path
 from typing import Optional
 
+try:
+    import native_bridge
+except ImportError:
+    native_bridge = None  # type: ignore[assignment]
+
 _WINDOWS_RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -20,6 +25,8 @@ class SanitizadorEntrada:
     def limpiar_texto(texto: str) -> str:
         if not texto:
             return ""
+        if native_bridge is not None:
+            return native_bridge.clean_text(str(texto))
         # Eliminar caracteres nulos y caracteres de control (excepto tab y saltos de línea comunes)
         texto = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]", "", str(texto))
         # Normalizar espacios en blanco repetitivos
@@ -37,6 +44,8 @@ class SanitizadorEntrada:
     def sanitizar_nombre_archivo(nombre: Optional[str]) -> str:
         if not nombre or not isinstance(nombre, str):
             return "documento_kofu"
+        if native_bridge is not None:
+            return native_bridge.sanitize_filename(nombre)
         # Tomar únicamente el basename para evitar Path Traversal (../../etc/...)
         nombre_base = Path(nombre.replace("\\", "/")).name
         # Reemplazar caracteres peligrosos o reservados en Windows/Linux

@@ -1,10 +1,11 @@
 /**
  * Kofu AI v1.5 // Frontend Controller
- * Interfaz moderna con soporte completo para:
+ * Interfaz vanilla HTML/CSS/JS con soporte completo para:
+ * - Chat en streaming SSE vía POST /chat/stream (con fallback a /chat) y Ollama Direct API
  * - Generación ofimática nativa Word (.docx) y PowerPoint (.pptx) con SSE + fallback JSON
  * - Ingesta documental real vía POST /files/upload
- * - Hub de Plantillas y Hub de Modelos Qwen 2.5
- * - Parser Markdown seguro por bloques, toasts y modales accesibles
+ * - Hub de Plantillas y Catálogo Expandido de Modelos, Razonamiento y Flujos del Hub
+ * - Parser Markdown seguro por bloques con renderizado rAF, toasts y modales accesibles
  */
 
 const API_BASE =
@@ -12,13 +13,14 @@ const API_BASE =
     ? window.location.origin
     : "http://127.0.0.1:8000";
 const STORAGE_KEY = "kofu_local_workspace_v1";
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_TEXT_READ_BYTES = 2 * 1024 * 1024; // 2 MB
+const VALID_ENGINES = new Set(["kofu", "ollama"]);
 
 const DEFAULT_PARAMS = {
   engine: "kofu",
   model: "qwen2.5:7b",
-  endpoint: "http://localhost:11434",
+  endpoint: "http://127.0.0.1:11434",
   systemPrompt:
     "Eres Kofu AI, un redactor académico y asistente ofimático profesional. Generas contenidos exhaustivos, estructurados y con excelente sintaxis en español.",
   mode: "local",
@@ -29,6 +31,791 @@ const DEFAULT_PARAMS = {
   repeatPenalty: 1.1,
   numCtx: 4096
 };
+
+/* ==========================================================================
+   CATÁLOGO INTEGRADO DE FALLBACK (Sincronizado con GET /models/catalog)
+   ========================================================================== */
+const BUILTIN_MODEL_CATALOG = [
+  // shebxyd Edge Models
+  {
+    id: "hf.co/shebxyd/kofu-gemma4-edge",
+    name: "shebxyd/kofu-gemma4-edge",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "⭐ KOFU GEMMA 4 EDGE",
+    size_label: "GGUF · Edge",
+    context_window: 32768,
+    recommended_for: ["word", "chat", "code"],
+    command: "ollama run hf.co/shebxyd/kofu-gemma4-edge",
+    url: "https://huggingface.co/shebxyd/kofu-gemma4-edge",
+    description:
+      "Modelo basado en google/gemma-4-E4B-it cuantizado en GGUF para ejecución local en Kofu, programación, lógica y ciberseguridad (ES/EN).",
+    selectable: true,
+    featured: true
+  },
+  {
+    id: "hf.co/shebxyd/kofu-v2-edge",
+    name: "shebxyd/kofu-v2-edge",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "KOFU V2 EDGE",
+    size_label: "Gemma 2 · 2B",
+    context_window: 8192,
+    recommended_for: ["chat", "word"],
+    command: "ollama run hf.co/shebxyd/kofu-v2-edge",
+    url: "https://huggingface.co/shebxyd/kofu-v2-edge",
+    description:
+      "Basado en google/gemma-2-2b-it en formatos GGUF y Transformers, optimizado para asistentes conversacionales on-device en español e inglés.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "hf.co/shebxyd/kofu-2b-edge",
+    name: "shebxyd/kofu-2b-edge",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "KOFU 2B EDGE",
+    size_label: "Gemma · 2B",
+    context_window: 8192,
+    recommended_for: ["chat"],
+    command: "ollama run hf.co/shebxyd/kofu-2b-edge",
+    url: "https://huggingface.co/shebxyd/kofu-2b-edge",
+    description:
+      "Basado en google/gemma-2b-it (GGUF / SafeTensors / LiteRT) para ejecución local ligera en dispositivos con baja memoria RAM.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "hf.co/shebxyd/aura-1b-edge",
+    name: "shebxyd/aura-1b-edge",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "AURA 1B EDGE",
+    size_label: "Gemma 3 · 1B Q4_K_M",
+    context_window: 32768,
+    recommended_for: ["chat", "powerpoint"],
+    command: "ollama run hf.co/shebxyd/aura-1b-edge",
+    url: "https://huggingface.co/shebxyd/aura-1b-edge",
+    description:
+      "Basado en google/gemma-3-1b-it con LoRA en español (educación, matemáticas, programación y conversación offline).",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "hf.co/shebxyd/Kaze-4.7B-A530M-MIT",
+    name: "shebxyd/Kaze-4.7B-A530M-MIT",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "KAZE MOE · MIT",
+    size_label: "Qwen2 MoE · MIT",
+    context_window: 32768,
+    recommended_for: ["chat", "code"],
+    command: "ollama run hf.co/shebxyd/Kaze-4.7B-A530M-MIT",
+    url: "https://huggingface.co/shebxyd/Kaze-4.7B-A530M-MIT",
+    description:
+      "Modelo Sparse MoE (4.7B totales / 530M activos) con licencia MIT, formato GGUF y SafeTensors optimizado para edge-ai.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "hf.co/shebxyd/Kaze-Phi4-MoE-MIT",
+    name: "shebxyd/Kaze-Phi4-MoE-MIT",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "KAZE PHI-4 MOE · MIT",
+    size_label: "Phi-4 MoE · MIT",
+    context_window: 16384,
+    recommended_for: ["chat", "word"],
+    command: "ollama run hf.co/shebxyd/Kaze-Phi4-MoE-MIT",
+    url: "https://huggingface.co/shebxyd/Kaze-Phi4-MoE-MIT",
+    description:
+      "Modelo MoE basado en microsoft/Phi-4-mini-instruct con sparse-upcycling, UFS streaming y licencia MIT en formato GGUF.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF",
+    name: "shebxyd/Qwen3.5-2B-Pentest-Local-GGUF",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "PENTEST LOCAL GGUF",
+    size_label: "Qwen 3.5 · 2B GGUF",
+    context_window: 32768,
+    recommended_for: ["code", "chat"],
+    command: "ollama run hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF",
+    url: "https://huggingface.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF",
+    description:
+      "Variante local cuantizada en GGUF orientada a pruebas de seguridad defensiva y análisis técnico offline.",
+    selectable: true,
+    featured: false
+  },
+
+  // Ollama (Qwen 2.5 & General Open-Weight)
+  {
+    id: "qwen2.5:7b",
+    name: "Qwen 2.5 (7B Instruct)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "⭐ RECOMENDADO PRINCIPAL",
+    size_label: "~4.7 GB · 7B",
+    context_window: 32768,
+    recommended_for: ["word", "powerpoint", "chat"],
+    command: "ollama run qwen2.5:7b",
+    url: "https://ollama.com/library/qwen2.5:7b",
+    description:
+      "El punto ideal entre velocidad y calidad. Excelente capacidad de redacción académica, formal y empresarial en español.",
+    selectable: true,
+    featured: true
+  },
+  {
+    id: "qwen2.5:3b",
+    name: "Qwen 2.5 (3B Instruct)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "⚡ ULTRA LIGERO (CPU)",
+    size_label: "~1.9 GB · 3B",
+    context_window: 32768,
+    recommended_for: ["chat", "powerpoint", "word"],
+    command: "ollama run qwen2.5:3b",
+    url: "https://ollama.com/library/qwen2.5:3b",
+    description:
+      "Diseñado para ejecución rápida en laptops o procesadores sin GPU dedicada. Consumo mínimo de memoria.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5:latest",
+    name: "Qwen 2.5 (Latest)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "ESTÁNDAR",
+    size_label: "~4.7 GB · 7B",
+    context_window: 32768,
+    recommended_for: ["chat", "word", "powerpoint"],
+    command: "ollama run qwen2.5:latest",
+    url: "https://ollama.com/library/qwen2.5",
+    description:
+      "Etiqueta por defecto de la serie Qwen 2.5 Instruct en Ollama para uso general y ofimático.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5:14b",
+    name: "Qwen 2.5 (14B Instruct)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "💎 ALTA FIDELIDAD",
+    size_label: "~9.0 GB · 14B",
+    context_window: 32768,
+    recommended_for: ["word", "powerpoint", "chat"],
+    command: "ollama run qwen2.5:14b",
+    url: "https://ollama.com/library/qwen2.5:14b",
+    description:
+      "Máxima profundidad de redacción, análisis exhaustivo y razonamiento de alto nivel. Recomendado para 12GB+ VRAM o 16GB+ RAM.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5:32b",
+    name: "Qwen 2.5 (32B Instruct)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "🚀 NIVEL ENTERPRISE",
+    size_label: "~20 GB · 32B",
+    context_window: 32768,
+    recommended_for: ["word", "powerpoint", "code"],
+    command: "ollama run qwen2.5:32b",
+    url: "https://ollama.com/library/qwen2.5:32b",
+    description:
+      "Rendimiento parejo a modelos comerciales de frontera. Pensado para workstations o servidores con alta capacidad VRAM.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5:1.5b",
+    name: "Qwen 2.5 (1.5B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "⚡ ULTRA LIGERO",
+    size_label: "~1.0 GB · 1.5B",
+    context_window: 32768,
+    recommended_for: ["chat"],
+    command: "ollama run qwen2.5:1.5b",
+    url: "https://ollama.com/library/qwen2.5:1.5b",
+    description:
+      "Diseñado para ejecución rápida en CPU o equipos con memoria restringida.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5:0.5b",
+    name: "Qwen 2.5 (0.5B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "🪶 MÍNIMO RECURSOS",
+    size_label: "~400 MB · 0.5B",
+    context_window: 32768,
+    recommended_for: ["chat"],
+    command: "ollama run qwen2.5:0.5b",
+    url: "https://ollama.com/library/qwen2.5:0.5b",
+    description:
+      "Huella mínima para pruebas rápidas y hardware muy limitado.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5-coder:14b",
+    name: "Qwen 2.5 Coder (14B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "💻 CODER PRO",
+    size_label: "~9.0 GB · 14B",
+    context_window: 32768,
+    recommended_for: ["code", "word"],
+    command: "ollama run qwen2.5-coder:14b",
+    url: "https://ollama.com/library/qwen2.5-coder:14b",
+    description:
+      "Modelo avanzado de programación, arquitectura de software, refactorización y documentación técnica estructurada.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5-coder:7b",
+    name: "Qwen 2.5 Coder (7B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "💻 CÓDIGO Y ESTRUCTURA",
+    size_label: "~4.7 GB · 7B",
+    context_window: 32768,
+    recommended_for: ["code", "word"],
+    command: "ollama run qwen2.5-coder:7b",
+    url: "https://ollama.com/library/qwen2.5-coder:7b",
+    description:
+      "Especializado en generación técnica, estructuración OpenXML/JSON, tablas complejas y análisis de datos.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5-coder:3b",
+    name: "Qwen 2.5 Coder (3B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "💻 CÓDIGO LIGERO",
+    size_label: "~1.9 GB · 3B",
+    context_window: 32768,
+    recommended_for: ["code", "chat"],
+    command: "ollama run qwen2.5-coder:3b",
+    url: "https://ollama.com/library/qwen2.5-coder:3b",
+    description:
+      "Asistente de código veloz para equipos con memoria limitada y consultas rápidas de desarrollo.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5-coder:1.5b",
+    name: "Qwen 2.5 Coder (1.5B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "⚡ CODER LIGERO",
+    size_label: "~1.0 GB · 1.5B",
+    context_window: 32768,
+    recommended_for: ["code"],
+    command: "ollama run qwen2.5-coder:1.5b",
+    url: "https://ollama.com/library/qwen2.5-coder:1.5b",
+    description:
+      "Variante ultraligera de programación para equipos modestos o respuestas instantáneas.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "llama3.2:latest",
+    name: "Llama 3.2 (Latest)",
+    family: "Llama",
+    tab: "ollama",
+    badge: "META LLAMA",
+    size_label: "~2.0 GB · 3B",
+    context_window: 131072,
+    recommended_for: ["chat", "word"],
+    command: "ollama run llama3.2:latest",
+    url: "https://ollama.com/library/llama3.2",
+    description:
+      "Modelo compacto oficial de Meta optimizado para diálogo ágil y resúmenes locales.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "llama3.2:3b",
+    name: "Meta Llama 3.2 (3B)",
+    family: "Llama",
+    tab: "ollama",
+    badge: "LLAMA 3.2 · COMPACTO",
+    size_label: "~2.0 GB · 3B",
+    context_window: 131072,
+    recommended_for: ["chat", "powerpoint"],
+    command: "ollama run llama3.2:3b",
+    url: "https://ollama.com/library/llama3.2:3b",
+    description:
+      "Modelo compacto de Meta con contexto extendido de 128k para resúmenes rápidos y seguimiento de instrucciones.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "llama3.1:8b",
+    name: "Meta Llama 3.1 (8B)",
+    family: "Llama",
+    tab: "ollama",
+    badge: "LLAMA 3.1 · 128K",
+    size_label: "~4.9 GB · 8B",
+    context_window: 131072,
+    recommended_for: ["chat", "word"],
+    command: "ollama run llama3.1:8b",
+    url: "https://ollama.com/library/llama3.1:8b",
+    description:
+      "Modelo equilibrado de propósito general con ventana de contexto amplia y sólido desempeño multilingüe.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "mistral:latest",
+    name: "Mistral 7B (Latest)",
+    family: "Mistral",
+    tab: "ollama",
+    badge: "MISTRAL AI",
+    size_label: "~4.1 GB · 7B",
+    context_window: 32768,
+    recommended_for: ["chat", "word"],
+    command: "ollama run mistral:latest",
+    url: "https://ollama.com/library/mistral",
+    description:
+      "Clásico modelo europeo de 7B equilibrado para conversación y redacción concisa.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "mistral-nemo:latest",
+    name: "Mistral NeMo (12B)",
+    family: "Mistral",
+    tab: "ollama",
+    badge: "MISTRAL NEMO · 128K",
+    size_label: "~7.1 GB · 12B",
+    context_window: 131072,
+    recommended_for: ["word", "chat"],
+    command: "ollama run mistral-nemo:latest",
+    url: "https://ollama.com/library/mistral-nemo",
+    description:
+      "Modelo de 12B desarrollado con NVIDIA optimizado para redacción multilingüe y análisis de documentos largos.",
+    selectable: true,
+    featured: false
+  },
+
+  // Razonamiento & Compactos (tab: "reasoning" -> #tab-specialized)
+  {
+    id: "qwen3.5:4b",
+    name: "Qwen 3.5 (4B Edge)",
+    family: "Qwen 3",
+    tab: "reasoning",
+    badge: "⭐ QWEN 3.5 MULTIMODAL",
+    size_label: "~3.4 GB · 4B",
+    context_window: 131072,
+    recommended_for: ["word", "powerpoint", "chat"],
+    command: "ollama run qwen3.5:4b",
+    url: "https://ollama.com/library/qwen3.5:4b",
+    description:
+      "Nueva generación Qwen 3.5 de 4B parámetros con razonamiento híbrido, alta precisión en español y excelente velocidad local.",
+    selectable: true,
+    featured: true
+  },
+  {
+    id: "qwen3:8b",
+    name: "Qwen 3 (8B Reasoning)",
+    family: "Qwen 3",
+    tab: "reasoning",
+    badge: "QWEN 3 · RAZONAMIENTO",
+    size_label: "~5.2 GB · 8B",
+    context_window: 40960,
+    recommended_for: ["word", "powerpoint", "code"],
+    command: "ollama run qwen3:8b",
+    url: "https://ollama.com/library/qwen3:8b",
+    description:
+      "Modelo Qwen 3 de 8B con soporte nativo de modo pensamiento para síntesis compleja, análisis y redacción ejecutiva.",
+    selectable: true,
+    featured: true
+  },
+  {
+    id: "qwen3:4b",
+    name: "Qwen 3 (4B Compact)",
+    family: "Qwen 3",
+    tab: "reasoning",
+    badge: "QWEN 3 · COMPACTO",
+    size_label: "~2.6 GB · 4B",
+    context_window: 40960,
+    recommended_for: ["chat", "word", "powerpoint"],
+    command: "ollama run qwen3:4b",
+    url: "https://ollama.com/library/qwen3:4b",
+    description:
+      "Equilibrio sobresaliente entre tamaño compacto y capacidad de razonamiento estructurado en español.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen3:1.7b",
+    name: "Qwen 3 (1.7B Ultra-Fast)",
+    family: "Qwen 3",
+    tab: "reasoning",
+    badge: "⚡ QWEN 3 · 1.7B",
+    size_label: "~1.4 GB · 1.7B",
+    context_window: 40960,
+    recommended_for: ["chat"],
+    command: "ollama run qwen3:1.7b",
+    url: "https://ollama.com/library/qwen3:1.7b",
+    description:
+      "Inferencia instantánea para hardware modesto y respuestas ágiles sin sacrificar formato Markdown.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+    name: "LiquidAI / LFM3-1.7B-GGUF",
+    family: "LiquidAI",
+    tab: "reasoning",
+    badge: "⚡ LIQUID AI · EDGE",
+    size_label: "~1.1 GB · 1.7B Q4_K_M",
+    context_window: 32768,
+    recommended_for: ["chat", "powerpoint"],
+    command: "ollama run hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+    url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF",
+    description:
+      "Modelo Liquid Foundation Model 3 de 1.7B cuantizado en Q4_K_M para latencia ultra baja y ejecución on-device.",
+    selectable: true,
+    featured: true
+  },
+  {
+    id: "gemma3:4b",
+    name: "Google Gemma 3 (4B)",
+    family: "Gemma 3",
+    tab: "reasoning",
+    badge: "GEMMA 3 · MULTILINGÜE",
+    size_label: "~3.3 GB · 4B",
+    context_window: 131072,
+    recommended_for: ["word", "powerpoint", "chat"],
+    command: "ollama run gemma3:4b",
+    url: "https://ollama.com/library/gemma3:4b",
+    description:
+      "Arquitectura Gemma 3 de Google con ventana de contexto de 128k ideal para estructurar presentaciones y documentos.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "gemma3:12b",
+    name: "Google Gemma 3 (12B)",
+    family: "Gemma 3",
+    tab: "reasoning",
+    badge: "GEMMA 3 · ALTA CALIDAD",
+    size_label: "~8.1 GB · 12B",
+    context_window: 131072,
+    recommended_for: ["word", "powerpoint"],
+    command: "ollama run gemma3:12b",
+    url: "https://ollama.com/library/gemma3:12b",
+    description:
+      "Redacción fluida, síntesis documental extensa y alta coherencia narrativa para reportes profesionales.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "deepseek-r1:7b",
+    name: "DeepSeek-R1 (7B Distill)",
+    family: "DeepSeek-R1",
+    tab: "reasoning",
+    badge: "🧠 CHAIN OF THOUGHT",
+    size_label: "~4.7 GB · 7B",
+    context_window: 32768,
+    recommended_for: ["code", "word", "chat"],
+    command: "ollama run deepseek-r1:7b",
+    url: "https://ollama.com/library/deepseek-r1:7b",
+    description:
+      "Razonamiento analítico paso a paso (Chain-of-Thought) destilado para resolución de problemas lógicos y técnicos.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "deepseek-r1:8b",
+    name: "DeepSeek-R1 (8B Distill)",
+    family: "DeepSeek-R1",
+    tab: "reasoning",
+    badge: "🧠 REASONING PRO",
+    size_label: "~4.9 GB · 8B",
+    context_window: 32768,
+    recommended_for: ["code", "word", "chat"],
+    command: "ollama run deepseek-r1:8b",
+    url: "https://ollama.com/library/deepseek-r1:8b",
+    description:
+      "Variante destilada de 8B sobre Llama 3.1 orientada a análisis lógico profundo, matemáticas y auditoría técnica.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "phi4-mini:latest",
+    name: "Microsoft Phi-4 Mini (3.8B)",
+    family: "Phi-4",
+    tab: "reasoning",
+    badge: "PHI-4 · COMPACTO",
+    size_label: "~2.5 GB · 3.8B",
+    context_window: 131072,
+    recommended_for: ["code", "chat", "word"],
+    command: "ollama run phi4-mini:latest",
+    url: "https://ollama.com/library/phi4-mini",
+    description:
+      "Modelo compacto de Microsoft optimizado para razonamiento lógico, matemáticas, código y salidas JSON estructuradas.",
+    selectable: true,
+    featured: false
+  }
+];
+
+const BUILTIN_HUB_RESOURCES = [
+  {
+    id: "hf-shebxyd-profile",
+    name: "Perfil y Librerías de shebxyd",
+    tab: "shebxyd",
+    badge: "PERFIL EN HUGGING FACE",
+    size_label: "Hugging Face Hub",
+    description:
+      "Perfil completo en Hugging Face con modelos Edge, tarjetas de modelo, cuantizaciones GGUF y actualizaciones.",
+    command: "",
+    url: "https://huggingface.co/shebxyd",
+    link_label: "Abrir huggingface.co/shebxyd ↗",
+    selectable: false,
+    primary: true
+  },
+  {
+    id: "hf-qwen25-7b",
+    name: "Qwen2.5-7B-Instruct",
+    tab: "huggingface",
+    badge: "OFICIAL SAFETENSORS",
+    size_label: "Hugging Face",
+    description:
+      "Pesos oficiales en formato SafeTensors / PyTorch / Transformers. Ideal para vLLM, TGI, SGLang o pipelines en Python.",
+    command: "",
+    url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct",
+    link_label: "Abrir en Hugging Face ↗",
+    selectable: false,
+    primary: true
+  },
+  {
+    id: "hf-qwen3-collection",
+    name: "Colección Oficial Qwen 3",
+    tab: "huggingface",
+    badge: "COLECCIÓN QWEN 3",
+    size_label: "0.6B a 235B",
+    description:
+      "Familia oficial Qwen 3 en Hugging Face con modelos híbridos de razonamiento y variantes optimizadas para español.",
+    command: "",
+    url: "https://huggingface.co/collections/Qwen/qwen3-67dd247413f0e2e4f653967f",
+    link_label: "Ver Colección Qwen 3 ↗",
+    selectable: false,
+    primary: true
+  },
+  {
+    id: "hf-gemma3-collection",
+    name: "Colección Oficial Google Gemma 3",
+    tab: "huggingface",
+    badge: "GOOGLE GEMMA 3",
+    size_label: "1B a 27B",
+    description:
+      "Modelos multilingües Gemma 3 con ventana de contexto de 128k tokens para análisis documental extenso.",
+    command: "",
+    url: "https://huggingface.co/collections/google/gemma-3-release-67c6c6f89c4f76621268bb6d",
+    link_label: "Ver Gemma 3 en HF ↗",
+    selectable: false,
+    primary: false
+  },
+  {
+    id: "hf-deepseek-r1",
+    name: "DeepSeek-R1 Distill Series",
+    tab: "huggingface",
+    badge: "REASONING OPEN-WEIGHT",
+    size_label: "1.5B a 70B",
+    description:
+      "Pesos oficiales destilados de DeepSeek-R1 orientados a razonamiento lógico, código y síntesis analítica.",
+    command: "",
+    url: "https://huggingface.co/deepseek-ai/DeepSeek-R1",
+    link_label: "Ver DeepSeek-R1 en HF ↗",
+    selectable: false,
+    primary: false
+  },
+  {
+    id: "hf-phi4-mini",
+    name: "Microsoft Phi-4-mini-instruct",
+    tab: "huggingface",
+    badge: "MICROSOFT PHI-4",
+    size_label: "3.8B SafeTensors",
+    description:
+      "Pesos oficiales de Phi-4 Mini con soporte multilingüe, razonamiento lógico y baja huella de memoria.",
+    command: "",
+    url: "https://huggingface.co/microsoft/Phi-4-mini-instruct",
+    link_label: "Ver Phi-4 Mini en HF ↗",
+    selectable: false,
+    primary: false
+  },
+  {
+    id: "hf-qwen25-collection",
+    name: "Colección Oficial Qwen 2.5",
+    tab: "huggingface",
+    badge: "COLECCIÓN COMPLETA",
+    size_label: "0.5B a 72B",
+    description:
+      "Colección completa oficial en Hugging Face: modelos base, instruct, matemáticos y especializados en código.",
+    command: "",
+    url: "https://huggingface.co/collections/Qwen/qwen25-66e2f12258ff0ad1c9119c81",
+    link_label: "Ver Colección Completa ↗",
+    selectable: false,
+    primary: true
+  },
+  {
+    id: "gguf-bartowski-qwen25-7b",
+    name: "bartowski / Qwen2.5-7B-Instruct-GGUF",
+    tab: "finetuning",
+    badge: "GGUF // CUANTIZADO",
+    size_label: "Q4_K_M, Q5_K_M, Q8_0",
+    description:
+      "Las cuantizaciones GGUF más estables del ecosistema. Listas para llama.cpp, Ollama (Modelfile) y LM Studio.",
+    command: "",
+    url: "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF",
+    link_label: "Descargar GGUF en HF ↗",
+    selectable: false,
+    primary: false
+  },
+  {
+    id: "gguf-unsloth-qwen3",
+    name: "unsloth / Qwen3-8B-GGUF",
+    tab: "finetuning",
+    badge: "UNSLOTH // DYNAMIC GGUF",
+    size_label: "Q4_K_M / Dynamic 2.0",
+    description:
+      "Cuantizaciones dinámicas de Unsloth para inferencia veloz y preservación de precisión en razonamiento.",
+    command: "",
+    url: "https://huggingface.co/unsloth/Qwen3-8B-GGUF",
+    link_label: "Descargar Unsloth Qwen3 ↗",
+    selectable: false,
+    primary: false
+  },
+  {
+    id: "gguf-liquid-lfm3",
+    name: "LiquidAI / LFM3-1.7B-GGUF",
+    tab: "finetuning",
+    badge: "EDGE // Q4_K_M",
+    size_label: "1.7B GGUF",
+    description:
+      "Cuantización oficial GGUF de Liquid Foundation Model 3 ejecutable directamente desde Ollama.",
+    command: "ollama run hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+    url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF",
+    link_label: "Ver LiquidAI GGUF ↗",
+    selectable: false,
+    primary: false
+  },
+  {
+    id: "gguf-bartowski-coder",
+    name: "bartowski / Qwen2.5-Coder-7B-GGUF",
+    tab: "finetuning",
+    badge: "GGUF CODER",
+    size_label: "Q4_K_M a Q8_0",
+    description:
+      "Versión cuantizada en formato GGUF del modelo especializado de programación y análisis técnico.",
+    command: "",
+    url: "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+    link_label: "Descargar Coder GGUF ↗",
+    selectable: false,
+    primary: false
+  },
+  {
+    id: "gguf-tobias-uncensored",
+    name: "TobiasLogic / qwen-2.5-coder-Uncensored",
+    tab: "finetuning",
+    badge: "FINE-TUNING COMUNITARIO",
+    size_label: "Fine-Tuned GGUF",
+    description:
+      "Adaptación afinada orientada a tareas técnicas avanzadas y análisis de sistemas.",
+    command: "ollama run hf.co/TobiasLogic/qwen-2.5-coder-Uncensored:Q4_K_M",
+    url: "https://huggingface.co/TobiasLogic/qwen-2.5-coder-Uncensored",
+    link_label: "Ver en Hugging Face ↗",
+    selectable: false,
+    primary: false
+  }
+];
+
+const BUILTIN_HUB_WORKFLOWS = [
+  {
+    id: "wf-tech-arch",
+    title: "Informe Técnico de Arquitectura (.docx)",
+    badge: "ARQUITECTURA • WORD",
+    doc_type: "word",
+    template: "Tech_Documento_Arquitectura_Sistema.dotx",
+    model: "qwen2.5:7b",
+    description:
+      "Genera un documento de arquitectura de software con contexto, decisiones de diseño (ADR), diagramas textuales y plan de despliegue.",
+    prompt:
+      "Elabora un Documento de Arquitectura de Sistema detallado que incluya resumen ejecutivo, arquitectura lógica y física, decisiones técnicas (ADR), seguridad, observabilidad y estrategia de despliegue."
+  },
+  {
+    id: "wf-pitch-exec",
+    title: "Propuesta Comercial Ejecutiva (.pptx)",
+    badge: "VENTAS • POWERPOINT",
+    doc_type: "powerpoint",
+    template: "Marketing_Pitch_Comercial_Ventas.potx",
+    model: "qwen3:8b",
+    description:
+      "Estructura una presentación ejecutiva de alto impacto con diagnóstico, propuesta de valor, ROI proyectado y plan de implementación.",
+    prompt:
+      "Crea una presentación ejecutiva de propuesta comercial con 7 diapositivas: portada, problemática del cliente, solución propuesta, arquitectura de valor, casos de éxito, retorno de inversión y próximos pasos."
+  },
+  {
+    id: "wf-code-audit",
+    title: "Auditoría de Código y Seguridad",
+    badge: "CÓDIGO • CHAT",
+    doc_type: "",
+    template: "",
+    model: "qwen2.5-coder:7b",
+    description:
+      "Revisa módulos de código o archivos adjuntos buscando vulnerabilidades, cuellos de botella de latencia y mejoras de mantenibilidad.",
+    prompt:
+      "Realiza una auditoría técnica exhaustiva del código o sistema descrito: identifica riesgos de seguridad, cuellos de botella de rendimiento, errores de manejo de estado y propón parches concretos."
+  },
+  {
+    id: "wf-apa7-synthesis",
+    title: "Síntesis Académica APA 7 (.docx)",
+    badge: "ACADÉMICO • WORD",
+    doc_type: "word",
+    template: "APA7_Ensayo_Academico.dotx",
+    model: "qwen3.5:4b",
+    description:
+      "Redacta un ensayo académico riguroso con estructura APA 7ma edición, tesis central, desarrollo argumentativo y referencias.",
+    prompt:
+      "Redacta un ensayo académico con normas APA 7ma edición sobre el impacto de los modelos de lenguaje locales (Edge AI) en la privacidad institucional y la productividad documental."
+  },
+  {
+    id: "wf-business-plan",
+    title: "Plan de Negocios & Análisis FODA (.docx)",
+    badge: "NEGOCIOS • WORD",
+    doc_type: "word",
+    template: "Corporativo_Plan_Negocios.dotx",
+    model: "deepseek-r1:7b",
+    description:
+      "Construye un plan corporativo completo con análisis FODA, modelo operativo, métricas financieras y hoja de ruta trimestral.",
+    prompt:
+      "Elabora un Plan Integral de Negocios corporativo con análisis FODA, propuesta de valor, segmentación de mercado, estructura operativa, KPIs clave y proyección financiera a 12 meses."
+  },
+  {
+    id: "wf-startup-deck",
+    title: "Pitch Deck Startup Tecnológica (.pptx)",
+    badge: "STARTUP • POWERPOINT",
+    doc_type: "powerpoint",
+    template: "Tech_Pitch_Deck_Startup.potx",
+    model: "gemma3:4b",
+    description:
+      "Diseña un deck de inversión para startup tecnológica con tracción, tamaño de mercado, diferenciación y ronda de crecimiento.",
+    prompt:
+      "Genera un Pitch Deck de 8 diapositivas para una startup de automatización documental privada: problema, solución, demostración de producto, mercado TAM/SAM/SOM, tracción, ventaja competitiva, equipo y solicitud de inversión."
+  }
+];
 
 const state = {
   theme: "dark",
@@ -41,8 +828,17 @@ const state = {
   allTemplates: { word: [], powerpoint: [] },
   cachedPacks: null,
   availableModels: [],
+  catalog: {
+    models: [...BUILTIN_MODEL_CATALOG],
+    hub_resources: [...BUILTIN_HUB_RESOURCES],
+    workflows: [...BUILTIN_HUB_WORKFLOWS]
+  },
+  hubSearchQuery: "",
   lastFocusedElement: null,
-  confirmCallback: null
+  confirmCallback: null,
+  lastQuotaWarningAt: 0,
+  lastDropdownSignature: "",
+  lastHubSignature: ""
 };
 
 const dom = {};
@@ -50,9 +846,12 @@ const dom = {};
 document.addEventListener("DOMContentLoaded", async () => {
   cacheDomElements();
   loadStateFromStorage();
-  applyTheme(state.theme);
+  applyTheme(state.theme, false);
   syncInspectorInputs();
+  setInspectorCollapsed(dom.inspectorPanel ? dom.inspectorPanel.classList.contains("collapsed") : true);
   bindEvents();
+  renderModelsHub();
+  populateModelDropdown(state.availableModels, false);
   updateSendButtonState();
 
   if (state.conversations.length === 0) {
@@ -67,6 +866,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await Promise.all([
     checkLocalEngineHealth(true, false),
+    fetchModelsCatalog(),
     loadTemplates()
   ]);
 });
@@ -142,7 +942,16 @@ function cacheDomElements() {
   dom.packsCountBadge = document.getElementById("packsCountBadge");
 
   dom.modelsModalBackdrop = document.getElementById("modelsModalBackdrop");
+  dom.modelsModal = document.getElementById("modelsModal");
   dom.closeModelsModal = document.getElementById("closeModelsModal");
+  dom.modelsHubSearch = document.getElementById("models-hub-search");
+  dom.modelsCountBadge = document.getElementById("modelsCountBadge");
+  dom.gridShebxyd = document.getElementById("grid-shebxyd");
+  dom.gridOllama = document.getElementById("grid-ollama");
+  dom.gridSpecialized = document.getElementById("grid-specialized");
+  dom.gridWorkflows = document.getElementById("grid-workflows");
+  dom.gridHuggingface = document.getElementById("grid-huggingface");
+  dom.gridFinetuning = document.getElementById("grid-finetuning");
 
   dom.confirmModalBackdrop = document.getElementById("confirmModalBackdrop");
   dom.confirmModalTitle = document.getElementById("confirmModalTitle");
@@ -159,17 +968,27 @@ function loadStateFromStorage() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw);
+    let migrated = false;
+
     if (parsed.theme === "light" || parsed.theme === "dark") {
       state.theme = parsed.theme;
     }
     if (parsed.params && typeof parsed.params === "object") {
       state.params = { ...DEFAULT_PARAMS, ...parsed.params };
+      if (!VALID_ENGINES.has(state.params.engine)) {
+        state.params.engine = "kofu";
+        migrated = true;
+      }
     }
     if (Array.isArray(parsed.conversations)) {
       state.conversations = parsed.conversations.filter(isValidConversation);
     }
     if (typeof parsed.activeChatId === "string") {
       state.activeChatId = parsed.activeChatId;
+    }
+
+    if (migrated) {
+      saveStateToStorage();
     }
   } catch (err) {
     console.warn("Error leyendo almacenamiento local:", err);
@@ -187,7 +1006,23 @@ function saveStateToStorage() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (err) {
     console.warn("No se pudo guardar en localStorage:", err);
-    showToast("Almacenamiento local lleno. Se recomienda exportar y limpiar sesiones antiguas.", "warning");
+    const isQuotaError =
+      err &&
+      (err.name === "QuotaExceededError" ||
+        err.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+        err.code === 22 ||
+        err.code === 1014 ||
+        /quota/i.test(err.message || ""));
+    const now = Date.now();
+    if (now - state.lastQuotaWarningAt > 30000) {
+      state.lastQuotaWarningAt = now;
+      showToast(
+        isQuotaError
+          ? "Almacenamiento local lleno (cuota excedida). Exporta y limpia sesiones antiguas."
+          : "No se pudo guardar el estado en el almacenamiento local.",
+        "warning"
+      );
+    }
   }
 }
 
@@ -196,7 +1031,7 @@ const SUN_ICON_PATH =
 const MOON_ICON_PATH =
   "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z";
 
-function applyTheme(theme) {
+function applyTheme(theme, persist = true) {
   state.theme = theme;
   document.documentElement.setAttribute("data-theme", theme);
   const isDark = theme === "dark";
@@ -213,7 +1048,9 @@ function applyTheme(theme) {
     if (labelEl) labelEl.textContent = nextLabel;
   });
 
-  saveStateToStorage();
+  if (persist) {
+    saveStateToStorage();
+  }
 }
 
 function getOllamaEndpoint() {
@@ -225,7 +1062,11 @@ function getOllamaEndpoint() {
 }
 
 function syncInspectorInputs() {
-  if (dom.engineSelect) dom.engineSelect.value = state.params.engine || "kofu";
+  if (!VALID_ENGINES.has(state.params.engine)) {
+    state.params.engine = "kofu";
+    saveStateToStorage();
+  }
+  if (dom.engineSelect) dom.engineSelect.value = state.params.engine;
   if (dom.modelSelect) {
     ensureModelOptionExists(state.params.model);
     dom.modelSelect.value = state.params.model;
@@ -239,7 +1080,7 @@ function syncInspectorInputs() {
         : "100% Offline • Word & PPTX Nativo";
   }
   if (dom.inputApiKey) dom.inputApiKey.value = state.params.apiKey || "";
-  if (dom.inputEndpoint) dom.inputEndpoint.value = state.params.endpoint;
+  if (dom.inputEndpoint) dom.inputEndpoint.value = state.params.endpoint || DEFAULT_PARAMS.endpoint;
   if (dom.inputSystemPrompt) dom.inputSystemPrompt.value = state.params.systemPrompt;
   if (dom.paramTemp) {
     dom.paramTemp.value = state.params.temperature;
@@ -265,13 +1106,28 @@ function syncInspectorInputs() {
 
 function ensureModelOptionExists(modelName) {
   if (!modelName || !dom.modelSelect) return;
-  const exists = Array.from(dom.modelSelect.options).some((o) => o.value === modelName);
+  const exists = Array.from(dom.modelSelect.options).some(
+    (o) => o.value.toLowerCase() === modelName.toLowerCase()
+  );
   if (!exists) {
     const opt = document.createElement("option");
     opt.value = modelName;
     opt.textContent = modelName;
     dom.modelSelect.appendChild(opt);
+  } else {
+    const match = Array.from(dom.modelSelect.options).find(
+      (o) => o.value.toLowerCase() === modelName.toLowerCase()
+    );
+    if (match) state.params.model = match.value;
   }
+}
+
+function setInspectorCollapsed(collapsed) {
+  if (!dom.inspectorPanel) return;
+  const isCollapsed = Boolean(collapsed);
+  dom.inspectorPanel.classList.toggle("collapsed", isCollapsed);
+  dom.inspectorPanel.setAttribute("aria-hidden", String(isCollapsed));
+  dom.inspectorPanel.inert = isCollapsed;
 }
 
 function toggleMobileSidebar(forceOpen) {
@@ -319,11 +1175,12 @@ function bindEvents() {
   if (dom.btnTopThemeToggle) dom.btnTopThemeToggle.addEventListener("click", toggleTheme);
 
   dom.btnToggleInspector.addEventListener("click", () => {
-    dom.inspectorPanel.classList.toggle("collapsed");
+    const willCollapse = !dom.inspectorPanel.classList.contains("collapsed");
+    setInspectorCollapsed(willCollapse);
   });
 
   dom.btnCloseInspector.addEventListener("click", () => {
-    dom.inspectorPanel.classList.add("collapsed");
+    setInspectorCollapsed(true);
   });
 
   dom.modeSelect.addEventListener("change", (e) => {
@@ -342,7 +1199,9 @@ function bindEvents() {
   });
 
   dom.engineSelect.addEventListener("change", (e) => {
-    state.params.engine = e.target.value;
+    const nextEngine = VALID_ENGINES.has(e.target.value) ? e.target.value : "kofu";
+    state.params.engine = nextEngine;
+    dom.engineSelect.value = nextEngine;
     saveStateToStorage();
     checkLocalEngineHealth(true, false);
   });
@@ -352,9 +1211,12 @@ function bindEvents() {
     saveStateToStorage();
   });
 
-  dom.btnRefreshModels.addEventListener("click", () => {
-    checkLocalEngineHealth(true, true);
+  dom.btnRefreshModels.addEventListener("click", async () => {
     showToast("Sincronizando modelos locales...", "info");
+    await Promise.all([
+      checkLocalEngineHealth(true, true),
+      fetchModelsCatalog()
+    ]);
   });
 
   // Sliders
@@ -373,7 +1235,7 @@ function bindEvents() {
     state.params.repeatPenalty = parseFloat(dom.paramPenalty.value);
     state.params.numCtx = parseInt(dom.paramCtx.value, 10);
     saveStateToStorage();
-    dom.inspectorPanel.classList.add("collapsed");
+    setInspectorCollapsed(true);
     showToast("Ajustes de inferencia guardados.", "success");
   });
 
@@ -398,23 +1260,7 @@ function bindEvents() {
       const docType = card.getAttribute("data-type") || "";
       const template = card.getAttribute("data-template") || "";
 
-      dom.docTypeSelect.value = docType;
-      dom.templateWrapper.classList.toggle("hidden", !docType);
-      updateTemplateDropdown();
-
-      if (template && dom.templateSelect) {
-        const keywords = template.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
-        Array.from(dom.templateSelect.options).forEach((opt) => {
-          const val = opt.value.toLowerCase();
-          if (val && (val.includes(template.toLowerCase()) || keywords.some((k) => val.includes(k)))) {
-            opt.selected = true;
-          }
-        });
-      }
-
-      dom.promptInput.value = promptText;
-      autoResizeTextarea();
-      updateSendButtonState();
+      applyComposerPreset({ prompt: promptText, docType, template });
       handleSendMessage();
     });
   });
@@ -434,6 +1280,13 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      const openBackdrop = document.querySelector(".templates-modal-backdrop.open");
+      if (openBackdrop) {
+        trapModalFocus(e, openBackdrop);
+        return;
+      }
+    }
     if (e.key === "Escape") {
       if (dom.confirmModalBackdrop.classList.contains("open")) {
         closeConfirmModal();
@@ -491,8 +1344,12 @@ function bindEvents() {
       "Apagar servidor Kofu AI",
       "¿Detener el servidor local Kofu AI?",
       async () => {
+        if (state.isGenerating) stopGeneration();
         try {
-          await fetch(`${API_BASE}/system/shutdown`, { method: "POST" });
+          await fetch(`${API_BASE}/system/shutdown`, {
+            method: "POST",
+            signal: withTimeoutSignal(8000)
+          });
         } catch (_) {}
         document.body.innerHTML = `
           <div style="height:100dvh;display:flex;align-items:center;justify-content:center;background:#000000;color:#b8b8c2;font-family:sans-serif;text-align:center;">
@@ -520,6 +1377,13 @@ function bindEvents() {
   dom.modelsModalBackdrop.addEventListener("click", (e) => {
     if (e.target === dom.modelsModalBackdrop) closeModelsHub();
   });
+
+  if (dom.modelsHubSearch) {
+    dom.modelsHubSearch.addEventListener("input", (e) => {
+      state.hubSearchQuery = (e.target.value || "").trim().toLowerCase();
+      renderModelsHub();
+    });
+  }
 
   // Confirm modal
   dom.closeConfirmModal.addEventListener("click", closeConfirmModal);
@@ -550,7 +1414,50 @@ function bindEvents() {
     });
   });
 
-  initCopyButtons();
+  // Delegación de eventos dentro de #modelsModal para tarjetas dinámicas
+  initModelsModalDelegation();
+}
+
+function applyComposerPreset({ prompt, docType = "", template = "", model = "" }) {
+  if (dom.docTypeSelect) {
+    dom.docTypeSelect.value = docType;
+    dom.templateWrapper.classList.toggle("hidden", !docType);
+    updateTemplateDropdown();
+  }
+
+  if (template && dom.templateSelect) {
+    const targetLower = template.toLowerCase();
+    const keywords = targetLower.split(/\s+/).filter((w) => w.length > 2);
+    let matched = false;
+    Array.from(dom.templateSelect.options).forEach((opt) => {
+      const val = opt.value.toLowerCase();
+      if (!matched && val && (val === targetLower || val.includes(targetLower) || keywords.some((k) => val.includes(k)))) {
+        opt.selected = true;
+        matched = true;
+      }
+    });
+    if (!matched) {
+      const opt = document.createElement("option");
+      opt.value = template;
+      opt.textContent = template.replace(/\.[^.]+$/, "");
+      opt.selected = true;
+      dom.templateSelect.appendChild(opt);
+    }
+  }
+
+  if (model) {
+    state.params.model = model;
+    ensureModelOptionExists(model);
+    if (dom.modelSelect) dom.modelSelect.value = state.params.model;
+    saveStateToStorage();
+  }
+
+  if (typeof prompt === "string" && dom.promptInput) {
+    dom.promptInput.value = prompt;
+    dom.charCounter.textContent = `${prompt.length} caracteres`;
+    autoResizeTextarea();
+    updateSendButtonState();
+  }
 }
 
 function autoResizeTextarea() {
@@ -573,6 +1480,7 @@ function getActiveConversation() {
 }
 
 function createNewConversation() {
+  if (state.isGenerating) stopGeneration();
   const newChat = {
     id: "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
     title: "Nueva sesión",
@@ -589,6 +1497,7 @@ function createNewConversation() {
 
 function deleteConversation(id, event) {
   event.stopPropagation();
+  if (state.isGenerating) stopGeneration();
   state.conversations = state.conversations.filter((c) => c.id !== id);
   if (state.activeChatId === id) {
     state.activeChatId = state.conversations[0]?.id || null;
@@ -627,6 +1536,7 @@ function renderChatList(filterText = "") {
     selectBtn.setAttribute("aria-current", chat.id === state.activeChatId ? "page" : "false");
     selectBtn.innerHTML = `<span class="chat-item-title">${escapeHtml(chat.title || "Nueva sesión")}</span>`;
     selectBtn.addEventListener("click", () => {
+      if (state.isGenerating) stopGeneration();
       state.activeChatId = chat.id;
       saveStateToStorage();
       renderChatList(dom.searchChats.value.trim().toLowerCase());
@@ -725,8 +1635,10 @@ function appendMessageToDom(role, content, msgIndex, isStreaming = false, downlo
     `;
     const copyBtn = row.querySelector(".btn-copy-msg");
     copyBtn.addEventListener("click", async () => {
+      const chat = getActiveConversation();
+      const liveText = chat?.messages?.[msgIndex]?.content ?? content;
       try {
-        await navigator.clipboard.writeText(content);
+        await copyTextToClipboard(liveText);
         copyBtn.textContent = "¡Copiado!";
         setTimeout(() => (copyBtn.textContent = "Copiar texto"), 1400);
       } catch (_) {
@@ -749,7 +1661,7 @@ async function handleFileSelection(e) {
 
   for (const file of files) {
     if (file.size > MAX_UPLOAD_BYTES) {
-      showToast(`"${file.name}" excede el límite de 25 MB.`, "error");
+      showToast(`"${file.name}" excede el límite de 50 MB.`, "error");
       continue;
     }
 
@@ -782,7 +1694,8 @@ async function handleFileSelection(e) {
 
       const resp = await fetch(`${API_BASE}/files/upload`, {
         method: "POST",
-        body: formData
+        body: formData,
+        signal: withTimeoutSignal(120000)
       });
 
       if (!resp.ok) {
@@ -791,14 +1704,19 @@ async function handleFileSelection(e) {
       }
 
       const data = await resp.json();
+      if (!state.attachments.includes(attachmentEntry)) {
+        continue;
+      }
       attachmentEntry.uploading = false;
       attachmentEntry.content = data.text_content || "";
       attachmentEntry.storedPath = data.stored_path || "";
       showToast(`Archivo "${file.name}" procesado.`, "success");
     } catch (err) {
       const idx = state.attachments.indexOf(attachmentEntry);
-      if (idx !== -1) state.attachments.splice(idx, 1);
-      showToast(`No se pudo procesar "${file.name}": ${err.message}`, "error");
+      if (idx !== -1) {
+        state.attachments.splice(idx, 1);
+        showToast(`No se pudo procesar "${file.name}": ${err.message}`, "error");
+      }
     } finally {
       renderAttachmentChips();
       updateSendButtonState();
@@ -851,7 +1769,7 @@ function renderAttachmentChips() {
 }
 
 /* ==========================================================================
-   ENVÍO, INFERENCIA Y GENERACIÓN OFIMÁTICA
+   ENVÍO, INFERENCIA STREAMING Y GENERACIÓN OFIMÁTICA
    ========================================================================== */
 async function handleSendMessage() {
   if (state.isGenerating) return;
@@ -918,12 +1836,41 @@ function buildInferenceOptionsPayload() {
   };
 }
 
+function buildConnectionErrorMessage(err) {
+  const baseMessage =
+    "No se pudo conectar con Kofu/Ollama. Verifica que el backend local y el servicio Ollama estén iniciados.";
+  const status = err?.httpStatus;
+  const detail = err?.detail || (err?.message && !err.message.includes("Failed to fetch") ? err.message : "");
+  if (status && [418, 500, 502, 503].includes(status)) {
+    return `${baseMessage} (HTTP ${status}${detail ? `: ${detail}` : ""})`;
+  }
+  if (detail && detail !== baseMessage) {
+    return `${baseMessage} (${detail})`;
+  }
+  return baseMessage;
+}
+
 async function handleOfficeGeneration(docType, topic, template, sourceContent, chat) {
   const isWord = docType === "word";
   const baseEndpoint = isWord ? "/office/word" : "/office/powerpoint";
-  const cleanTopic = topic || (isWord ? "Documento_Kofu" : "Presentacion_Kofu");
-  const safeName = cleanTopic.substring(0, 28).replace(/[^a-zA-Z0-9_-]/g, "_");
-  const filename = isWord ? `Kofu_${safeName}.docx` : `Kofu_${safeName}.pptx`;
+  const cleanTopic =
+    topic ||
+    (sourceContent
+      ? isWord
+        ? "Documento técnico basado en archivos adjuntos"
+        : "Presentación ejecutiva basada en archivos adjuntos"
+      : isWord
+      ? "Documento_Kofu"
+      : "Presentacion_Kofu");
+  const safeName =
+    cleanTopic
+      .substring(0, 28)
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .replace(/^_+|_+$/g, "") || (isWord ? "Documento" : "Presentacion");
+  const uniqueSuffix = Date.now().toString(36).slice(-4);
+  const filename = isWord
+    ? `Kofu_${safeName}_${uniqueSuffix}.docx`
+    : `Kofu_${safeName}_${uniqueSuffix}.pptx`;
 
   const assistantMsg = {
     role: "assistant",
@@ -948,6 +1895,7 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
   markdownContainer.insertAdjacentElement("afterend", progressEl);
 
   const setProgress = (pct, label) => {
+    if (!assistantRow.isConnected) return;
     const labelEl = progressEl.querySelector(".office-progress-label");
     const pctEl = progressEl.querySelector(".office-progress-pct");
     const fillEl = progressEl.querySelector(".office-progress-fill");
@@ -956,8 +1904,9 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
     if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
   };
 
-  state.abortController = new AbortController();
-  const signal = state.abortController.signal;
+  const controller = new AbortController();
+  state.abortController = controller;
+  const signal = controller.signal;
 
   const body = {
     topic: cleanTopic,
@@ -990,8 +1939,11 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
       resultData = await consumeOfficeSseStream(streamResp, setProgress);
     } else {
       if (streamResp && !streamResp.ok && streamResp.status !== 404 && streamResp.status !== 405) {
-        const err = await streamResp.json().catch(() => ({}));
-        throw new Error(err.detail || "Fallo en la generación ofimática.");
+        const errBody = await streamResp.json().catch(() => ({}));
+        const error = new Error(errBody.detail || "Fallo en la generación ofimática.");
+        error.httpStatus = streamResp.status;
+        error.detail = errBody.detail;
+        throw error;
       }
 
       setProgress(35, "Generando estructura y contenido...");
@@ -1003,19 +1955,28 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
       });
 
       if (!jsonResp.ok) {
-        const err = await jsonResp.json().catch(() => ({}));
-        throw new Error(err.detail || "Fallo en la generación ofimática.");
+        const errBody = await jsonResp.json().catch(() => ({}));
+        const error = new Error(errBody.detail || "Fallo en la generación ofimática.");
+        error.httpStatus = jsonResp.status;
+        error.detail = errBody.detail;
+        throw error;
       }
       resultData = await jsonResp.json();
     }
 
-    setProgress(100, "Documento listo");
-    progressEl.remove();
+    if (assistantRow.isConnected) {
+      setProgress(100, "Documento listo");
+      progressEl.remove();
+    }
 
     const finalFilename = resultData.filename || filename;
-    const downloadUrl =
+    const rawDownloadUrl =
       resultData.download_url ||
-      `${API_BASE}/files/download/${encodeURIComponent(finalFilename)}`;
+      `/files/download/${encodeURIComponent(finalFilename)}`;
+    const downloadUrl =
+      rawDownloadUrl.startsWith("/") && API_BASE
+        ? `${API_BASE}${rawDownloadUrl}`
+        : rawDownloadUrl;
     const backupSaved = Boolean(resultData.backup_saved);
 
     assistantMsg.content =
@@ -1025,70 +1986,243 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
       (backupSaved ? `- **Copia de seguridad:** Guardada en la carpeta \`/archivos\`\n` : "");
 
     assistantMsg.downloadInfo = { url: downloadUrl, filename: finalFilename, isWord };
-    markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
-    markdownContainer.insertAdjacentHTML("afterend", buildDownloadCardHtml(assistantMsg.downloadInfo));
+    if (assistantRow.isConnected) {
+      markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
+      markdownContainer.insertAdjacentHTML("afterend", buildDownloadCardHtml(assistantMsg.downloadInfo));
+    }
   } catch (err) {
-    progressEl.remove();
+    if (assistantRow.isConnected) {
+      progressEl.remove();
+    }
     if (err.name === "AbortError") {
       assistantMsg.content += "\n\n*[Generación cancelada por el usuario]*";
     } else {
-      assistantMsg.content = `❌ **Error al generar el documento:** ${err.message}\n\nVerificar que Ollama esté iniciado o elegir otro modelo en el selector superior.`;
+      const actionMsg = buildConnectionErrorMessage(err);
+      assistantMsg.content = `❌ **Error al generar el documento:** ${actionMsg}`;
+      if (assistantRow.isConnected) {
+        showToast(actionMsg, "error");
+      }
     }
-    markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
+    if (assistantRow.isConnected) {
+      markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
+    }
   } finally {
-    state.abortController = null;
-    avatarEl.classList.remove("assistant-Avatar-pulse");
-    setGeneratingState(false);
+    if (state.abortController === controller) {
+      state.abortController = null;
+      setGeneratingState(false);
+    }
+    if (assistantRow.isConnected) {
+      avatarEl.classList.remove("assistant-Avatar-pulse");
+    }
     saveStateToStorage();
-    scrollToBottom();
+    if (assistantRow.isConnected && isNearBottom()) {
+      scrollToBottom();
+    }
   }
 }
 
-async function consumeOfficeSseStream(resp, onProgress) {
+async function readSseStream(resp, onEvent) {
+  if (!resp || !resp.body) return;
   const reader = resp.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
-  let finalResult = null;
+
+  const processSseFrame = (frameText) => {
+    const dataLines = frameText
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim());
+    if (dataLines.length === 0) return;
+
+    const rawJson = dataLines.join("\n");
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch (_) {
+      return;
+    }
+    onEvent(parsed);
+  };
 
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
-    const events = buffer.split("\n\n");
-    buffer = events.pop() || "";
-
-    for (const evt of events) {
-      const dataLines = evt
-        .split("\n")
-        .filter((l) => l.startsWith("data:"))
-        .map((l) => l.slice(5).trim());
-      if (dataLines.length === 0) continue;
-
-      const rawJson = dataLines.join("\n");
-      try {
-        const parsed = JSON.parse(rawJson);
-        if (parsed.type === "error" || parsed.error) {
-          throw new Error(parsed.detail || parsed.error || "Error en la generación ofimática.");
-        }
-        if (parsed.type === "progress" || typeof parsed.percent === "number" || typeof parsed.progress === "number") {
-          onProgress(parsed.percent ?? parsed.progress ?? 50, parsed.message || "Procesando...");
-        }
-        if (parsed.type === "done" && parsed.result) {
-          finalResult = parsed.result;
-        } else if (parsed.done || parsed.download_url || parsed.filename) {
-          finalResult = parsed;
-        }
-      } catch (e) {
-        if (e.message && !e.message.includes("JSON")) throw e;
-      }
+    const frames = buffer.split(/\r?\n\r?\n/);
+    buffer = frames.pop() || "";
+    for (const frame of frames) {
+      processSseFrame(frame);
     }
   }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const frame of buffer.split(/\r?\n\r?\n/)) {
+      if (frame.trim()) processSseFrame(frame);
+    }
+  }
+}
+
+async function consumeOfficeSseStream(resp, onProgress) {
+  let finalResult = null;
+
+  await readSseStream(resp, (parsed) => {
+    if (parsed.type === "error" || parsed.error) {
+      const error = new Error(parsed.detail || parsed.error || "Error en la generación ofimática.");
+      error.httpStatus = parsed.code;
+      error.detail = parsed.detail || parsed.error;
+      throw error;
+    }
+    if (parsed.type === "progress" || typeof parsed.percent === "number" || typeof parsed.progress === "number") {
+      onProgress(parsed.percent ?? parsed.progress ?? 50, parsed.message || "Procesando...");
+    }
+    if (parsed.type === "done" && parsed.result) {
+      finalResult = parsed.result;
+    } else if (parsed.done || parsed.download_url || parsed.filename) {
+      finalResult = parsed;
+    }
+  });
 
   if (!finalResult) {
     throw new Error("El flujo SSE finalizó sin datos del documento.");
   }
   return finalResult;
+}
+
+function extractThinkingAndContent(rawText) {
+  const text = String(rawText || "");
+  const closeIdx = text.indexOf("</think>");
+  if (closeIdx !== -1) {
+    const visibleText = text.slice(closeIdx + "</think>".length).replace(/^\s+/, "");
+    return { isThinking: false, visibleText };
+  }
+  const openIdx = text.indexOf("<think>");
+  if (openIdx !== -1) {
+    const before = text.slice(0, openIdx).trim();
+    return { isThinking: true, visibleText: before };
+  }
+  return { isThinking: false, visibleText: text };
+}
+
+function splitStableMarkdownPrefix(text) {
+  const normalized = String(text || "").replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  let openFenceLen = 0;
+  let lastBoundaryOffset = 0;
+  let charOffset = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (openFenceLen === 0) {
+      const fenceMatch = line.match(/^\s*(`{3,})(.*)$/);
+      if (fenceMatch) {
+        openFenceLen = fenceMatch[1].length;
+      }
+    } else {
+      const closeRe = new RegExp(`^\\s*\`{${openFenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        openFenceLen = 0;
+      }
+    }
+    charOffset += line.length + (i < lines.length - 1 ? 1 : 0);
+    if (openFenceLen === 0 && line.trim() === "" && i < lines.length - 1) {
+      lastBoundaryOffset = charOffset;
+    }
+  }
+
+  return {
+    stablePrefix: normalized.slice(0, lastBoundaryOffset),
+    activeTail: normalized.slice(lastBoundaryOffset)
+  };
+}
+
+function createStreamRenderer(row, container, getText, startTime, getTokenCount) {
+  let rafId = null;
+  let lastRenderedText = null;
+  let lastStablePrefix = "";
+  let stableEl = null;
+  let activeEl = null;
+
+  const ensureStreamContainers = () => {
+    if (stableEl && activeEl && stableEl.parentNode === container && activeEl.parentNode === container) {
+      return;
+    }
+    container.innerHTML = "";
+    stableEl = document.createElement("div");
+    activeEl = document.createElement("div");
+    container.appendChild(stableEl);
+    container.appendChild(activeEl);
+    lastStablePrefix = "";
+  };
+
+  const renderNow = () => {
+    rafId = null;
+    if (!row || !row.isConnected || !container || !container.isConnected) return;
+    const fullText = getText();
+    if (fullText === lastRenderedText) return;
+    lastRenderedText = fullText;
+
+    const shouldScroll = isNearBottom();
+    ensureStreamContainers();
+
+    const { isThinking, visibleText } = extractThinkingAndContent(fullText);
+    if (isThinking && !visibleText) {
+      stableEl.innerHTML = "";
+      lastStablePrefix = "";
+      activeEl.innerHTML = '<div class="thinking-badge"><span class="thinking-dot"></span>Pensando...</div>';
+      updateStreamMetrics(fullText, startTime, getTokenCount());
+      if (shouldScroll) {
+        scrollToBottom();
+      }
+      return;
+    }
+
+    const { stablePrefix, activeTail } = splitStableMarkdownPrefix(visibleText);
+    if (stablePrefix !== lastStablePrefix) {
+      if (stablePrefix.startsWith(lastStablePrefix)) {
+        const delta = stablePrefix.slice(lastStablePrefix.length);
+        if (delta) {
+          stableEl.insertAdjacentHTML("beforeend", renderMarkdown(delta));
+        }
+      } else {
+        stableEl.innerHTML = renderMarkdown(stablePrefix);
+      }
+      lastStablePrefix = stablePrefix;
+    }
+    activeEl.innerHTML = renderMarkdown(activeTail);
+
+    updateStreamMetrics(fullText, startTime, getTokenCount());
+    if (shouldScroll) {
+      scrollToBottom();
+    }
+  };
+
+  const scheduleStreamRender = () => {
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(renderNow);
+  };
+
+  const flushSync = () => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (!row || !row.isConnected || !container || !container.isConnected) return;
+    const text = getText();
+    const shouldScroll = isNearBottom();
+    lastRenderedText = text;
+    stableEl = null;
+    activeEl = null;
+    lastStablePrefix = "";
+    container.innerHTML = renderMarkdown(text);
+    updateStreamMetrics(text, startTime, getTokenCount());
+    if (shouldScroll) {
+      scrollToBottom();
+    }
+  };
+
+  return { scheduleStreamRender, flushSync };
 }
 
 async function handleChatGeneration(prompt, chat) {
@@ -1101,74 +2235,146 @@ async function handleChatGeneration(prompt, chat) {
   const startTime = performance.now();
   let generatedTokens = 0;
 
-  state.abortController = new AbortController();
-  const signal = state.abortController.signal;
+  const streamRenderer = createStreamRenderer(
+    assistantRow,
+    markdownContainer,
+    () => assistantMsg.content,
+    startTime,
+    () => generatedTokens
+  );
+
+  const controller = new AbortController();
+  state.abortController = controller;
+  const signal = controller.signal;
 
   try {
-    if (state.params.engine === "simulator") {
-      await streamOfflineSimulator(
-        prompt,
-        (chunk) => {
-          assistantMsg.content += chunk;
-          generatedTokens++;
-          updateLiveStreamUI(markdownContainer, assistantMsg.content, startTime, generatedTokens);
-        },
-        signal
-      );
-    } else if (state.params.engine === "ollama") {
+    if (state.params.engine === "ollama") {
       await streamOllamaDirect(
         prompt,
         (chunk) => {
           assistantMsg.content += chunk;
           generatedTokens++;
-          updateLiveStreamUI(markdownContainer, assistantMsg.content, startTime, generatedTokens);
+          streamRenderer.scheduleStreamRender();
         },
         signal
       );
-      dom.metricTokens.textContent = `${Math.ceil(assistantMsg.content.length / 4)} tokens`;
+      streamRenderer.flushSync();
     } else {
-      const resp = await fetch(`${API_BASE}/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal,
-        body: JSON.stringify({
-          message: prompt,
-          model: state.params.model,
-          modo: state.params.mode || "local",
-          api_key: state.params.mode === "online" ? state.params.apiKey : undefined,
-          show_thinking: false,
-          ...buildInferenceOptionsPayload()
-        })
-      });
-
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.detail || "Error al comunicarse con el motor local.");
-      }
-
-      const data = await resp.json();
-      assistantMsg.content = data.response || "";
-      markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
-      const elapsedSec = Math.max((performance.now() - startTime) / 1000, 0.1);
-      const tokEst = Math.ceil(assistantMsg.content.length / 4);
-      dom.metricTps.textContent = `${(tokEst / elapsedSec).toFixed(1)} tok/s`;
-      dom.metricTokens.textContent = `${tokEst} tokens`;
+      await streamKofuChat(
+        prompt,
+        (chunk) => {
+          assistantMsg.content += chunk;
+          generatedTokens++;
+          streamRenderer.scheduleStreamRender();
+        },
+        (finalText) => {
+          if (typeof finalText === "string" && finalText && (!assistantMsg.content || finalText.length >= assistantMsg.content.length)) {
+            assistantMsg.content = finalText;
+          }
+        },
+        signal
+      );
+      streamRenderer.flushSync();
     }
   } catch (err) {
     if (err.name === "AbortError") {
-      assistantMsg.content += "\n\n*[Generación detenida por el usuario]*";
+      assistantMsg.content =
+        (assistantMsg.content ? `${assistantMsg.content}\n\n` : "") +
+        "*[Generación detenida por el usuario]*";
+      streamRenderer.flushSync();
     } else {
-      assistantMsg.content += `\n\n> ⚠️ **Aviso de conexión:** ${err.message || "No se pudo completar la inferencia."} Verificar el modelo \`${state.params.model}\` o elegir otro en **Modelos & Hub**.`;
+      const errorMsg = buildConnectionErrorMessage(err);
+      assistantMsg.content =
+        (assistantMsg.content ? `${assistantMsg.content}\n\n` : "") +
+        `> ⚠️ **Error de conexión:** ${errorMsg}`;
+      streamRenderer.flushSync();
+      if (assistantRow.isConnected) {
+        showToast(errorMsg, "error");
+      }
     }
-    markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
   } finally {
-    state.abortController = null;
-    avatarEl.classList.remove("assistant-Avatar-pulse");
-    bindCodeBlockCopyButtons(assistantRow);
-    setGeneratingState(false);
+    if (state.abortController === controller) {
+      state.abortController = null;
+      setGeneratingState(false);
+    }
+    if (assistantRow.isConnected) {
+      avatarEl.classList.remove("assistant-Avatar-pulse");
+      bindCodeBlockCopyButtons(assistantRow);
+    }
     saveStateToStorage();
-    scrollToBottom();
+    if (assistantRow.isConnected && isNearBottom()) {
+      scrollToBottom();
+    }
   }
+}
+
+async function streamKofuChat(prompt, onChunk, onDone, signal) {
+  const payload = {
+    message: prompt,
+    model: state.params.model,
+    modo: state.params.mode || "local",
+    api_key: state.params.mode === "online" ? state.params.apiKey : undefined,
+    show_thinking: false,
+    ...buildInferenceOptionsPayload()
+  };
+
+  const resp = await fetch(`${API_BASE}/chat/stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream"
+    },
+    signal,
+    body: JSON.stringify(payload)
+  });
+
+  if (resp.status === 404 || resp.status === 405) {
+    const fallbackResp = await fetch(`${API_BASE}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(payload)
+    });
+    if (!fallbackResp.ok) {
+      const errBody = await fallbackResp.json().catch(() => ({}));
+      const error = new Error(errBody.detail || `Error HTTP ${fallbackResp.status}`);
+      error.httpStatus = fallbackResp.status;
+      error.detail = errBody.detail;
+      throw error;
+    }
+    const data = await fallbackResp.json();
+    onDone(data.response || "");
+    return;
+  }
+
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({}));
+    const error = new Error(errBody.detail || `Error HTTP ${resp.status}`);
+    error.httpStatus = resp.status;
+    error.detail = errBody.detail;
+    throw error;
+  }
+
+  const contentType = resp.headers.get("content-type") || "";
+  if (!contentType.includes("text/event-stream") || !resp.body) {
+    const data = await resp.json();
+    onDone(data.response || "");
+    return;
+  }
+
+  await readSseStream(resp, (parsed) => {
+    if (parsed.type === "error") {
+      const error = new Error(parsed.detail || "Error en streaming de Kofu.");
+      error.httpStatus = parsed.code;
+      error.detail = parsed.detail;
+      throw error;
+    }
+    if (parsed.type === "chunk" && typeof parsed.delta === "string" && parsed.delta) {
+      onChunk(parsed.delta);
+    } else if (parsed.type === "done") {
+      onDone(parsed.response || "");
+    }
+  });
 }
 
 async function streamOllamaDirect(prompt, onChunk, signal) {
@@ -1198,61 +2404,64 @@ async function streamOllamaDirect(prompt, onChunk, signal) {
   });
 
   if (!resp.ok) {
-    throw new Error(`Ollama respondió con estado ${resp.status}`);
+    const error = new Error(`Ollama respondió con estado ${resp.status}`);
+    error.httpStatus = resp.status;
+    throw error;
   }
 
   const reader = resp.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
 
+  const processLine = (line) => {
+    if (!line.trim()) return;
+    let obj = null;
+    try {
+      obj = JSON.parse(line);
+    } catch (_) {
+      return;
+    }
+    if (obj && obj.error) {
+      throw new Error(String(obj.error));
+    }
+    const text = obj?.message?.content || "";
+    if (text) onChunk(text);
+  };
+
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
+    const lines = buffer.split(/\r?\n/);
     buffer = lines.pop() || "";
 
     for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const obj = JSON.parse(line);
-        const text = obj.message?.content || "";
-        if (text) onChunk(text);
-      } catch (_) {}
+      processLine(line);
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const line of buffer.split(/\r?\n/)) {
+      processLine(line);
     }
   }
 }
 
-function updateLiveStreamUI(container, fullText, startTime, tokenCount) {
-  container.innerHTML = renderMarkdown(fullText);
+function updateStreamMetrics(fullText, startTime, tokenCount) {
   const elapsedSec = Math.max((performance.now() - startTime) / 1000, 0.1);
-  const tps = (tokenCount / elapsedSec).toFixed(1);
-  dom.metricTps.textContent = `${tps} tok/s`;
-  scrollToBottom();
+  const tokEst = Math.max(tokenCount, Math.ceil((fullText || "").length / 4));
+  dom.metricTps.textContent = `${(tokEst / elapsedSec).toFixed(1)} tok/s`;
+  dom.metricTokens.textContent = `${tokEst} tokens`;
 }
 
-async function streamOfflineSimulator(userPrompt, onChunk, signal) {
-  const sampleResponse = [
-    "### Kofu AI // Modo Offline Activo\n\n",
-    "Instrucción procesada localmente con el motor simulado.\n\n",
-    "```bash\n",
-    "# Comandos rápidos para ejecutar modelos Qwen recomendados:\n",
-    "ollama run qwen2.5:7b       # Recomendado principal\n",
-    "ollama run qwen2.5-coder:7b # Especializado en código y ofimática\n",
-    "```\n\n",
-    "- **Estado:** 100% Offline y seguro.\n",
-    "- **Generador Ofimático:** Elegir *Documento Word* o *Presentación* en la barra inferior para compilar archivos nativos OpenXML."
-  ].join("");
-
-  const tokens = sampleResponse.match(/.{1,4}/gs) || [];
-  for (const tok of tokens) {
-    if (signal.aborted) {
-      const abortErr = new Error("AbortError");
-      abortErr.name = "AbortError";
-      throw abortErr;
-    }
-    await new Promise((r) => setTimeout(r, 16));
-    onChunk(tok);
+function updateLiveStreamUI(container, fullText, startTime, tokenCount) {
+  if (!container || !container.isConnected) return;
+  const shouldScroll = isNearBottom();
+  container.innerHTML = renderMarkdown(fullText);
+  updateStreamMetrics(fullText, startTime, tokenCount);
+  if (shouldScroll) {
+    scrollToBottom();
   }
 }
 
@@ -1271,127 +2480,257 @@ function setGeneratingState(active) {
 }
 
 /* ==========================================================================
-   SINCRONIZACIÓN CON BACKEND (Modelos, Salud y Plantillas)
+   SINCRONIZACIÓN CON BACKEND (Catálogo, Modelos, Salud y Plantillas)
    ========================================================================== */
+function normalizeModelTag(tag) {
+  const lower = String(tag || "").trim().toLowerCase();
+  if (!lower) return "";
+  return lower.endsWith(":latest") ? lower.slice(0, -7) : lower;
+}
+
+function isModelInstalled(modelId, installedList) {
+  const target = String(modelId || "").trim().toLowerCase();
+  if (!target || !Array.isArray(installedList) || installedList.length === 0) return false;
+  const targetNorm = normalizeModelTag(target);
+  return installedList.some((inst) => {
+    const instLower = String(inst || "").trim().toLowerCase();
+    return instLower === target || normalizeModelTag(instLower) === targetNorm;
+  });
+}
+
 function findPreferredModel(models) {
   if (!models || models.length === 0) return "qwen2.5:7b";
   const qwen =
     models.find((m) => m.toLowerCase().includes("qwen2.5:7b")) ||
+    models.find((m) => m.toLowerCase().includes("qwen3.5:4b")) ||
+    models.find((m) => m.toLowerCase().includes("qwen3:8b")) ||
     models.find((m) => m.toLowerCase().includes("qwen2.5-coder:7b")) ||
-    models.find((m) => m.toLowerCase().includes("qwen2.5-coder")) ||
     models.find((m) => m.toLowerCase().includes("qwen2.5:14b")) ||
     models.find((m) => m.toLowerCase().includes("qwen2.5:3b")) ||
-    models.find((m) => m.toLowerCase().includes("qwen2.5")) ||
-    models.find((m) => m.toLowerCase().includes("qwen"));
+    models.find((m) => m.toLowerCase().includes("qwen")) ||
+    models.find((m) => m.toLowerCase().includes("lfm3"));
   return qwen || models[0];
 }
 
-const SHEBXYD_MODELS = [
-  { value: "hf.co/shebxyd/kofu-gemma4-edge", label: "shebxyd/kofu-gemma4-edge (Kofu Gemma 4)" },
-  { value: "hf.co/shebxyd/kofu-v2-edge", label: "shebxyd/kofu-v2-edge (Kofu v2 Edge)" },
-  { value: "hf.co/shebxyd/kofu-2b-edge", label: "shebxyd/kofu-2b-edge (Kofu 2B Edge)" },
-  { value: "hf.co/shebxyd/aura-1b-edge", label: "shebxyd/aura-1b-edge (Aura 1B ES)" },
-  { value: "hf.co/shebxyd/Kaze-4.7B-A530M-MIT", label: "shebxyd/Kaze-4.7B-A530M-MIT (Kaze MoE)" },
-  { value: "hf.co/shebxyd/Kaze-Phi4-MoE-MIT", label: "shebxyd/Kaze-Phi4-MoE-MIT (Kaze Phi-4 MoE)" },
-  { value: "hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF", label: "shebxyd/Qwen3.5-2B-Pentest-Local-GGUF" }
-];
+function getSelectableCatalogModels() {
+  const source = Array.isArray(state.catalog?.models) && state.catalog.models.length > 0
+    ? state.catalog.models
+    : BUILTIN_MODEL_CATALOG;
+  return source.filter((m) => m && m.id && m.selectable === true);
+}
 
-function populateModelDropdown(models) {
-  if (!Array.isArray(models) || models.length === 0) return;
+function getCatalogGroupLabel(entry) {
+  const tab = (entry.tab || "").toLowerCase();
+  const fam = (entry.family || "").toLowerCase();
+  if (tab === "shebxyd" || fam.includes("shebxyd") || fam.includes("liquid")) {
+    return "Modelos Edge & shebxyd";
+  }
+  if (fam.includes("qwen 3") || fam.includes("deepseek") || tab === "reasoning" || tab === "specialized") {
+    return "Qwen 3 & Razonamiento";
+  }
+  if (fam.includes("qwen 2.5")) {
+    return "Familia Qwen 2.5";
+  }
+  return "Gemma 3 / Phi-4 / Llama / Mistral";
+}
+
+function populateModelDropdown(installedModels = [], persist = true) {
+  if (!dom.modelSelect) return;
+  const installed = Array.isArray(installedModels) ? installedModels : [];
+  const catalogEntries = getSelectableCatalogModels();
+  const prevModel = state.params.model;
+
+  const signature = `${installed.join("\u0000")}||${catalogEntries.map((e) => e.id).join("\u0000")}||${prevModel}`;
+  if (signature === state.lastDropdownSignature && dom.modelSelect.options.length > 0) {
+    return;
+  }
+  state.lastDropdownSignature = signature;
+
   dom.modelSelect.innerHTML = "";
 
-  const localGroup = document.createElement("optgroup");
-  localGroup.label = "Modelos Locales (Ollama)";
-  models.forEach((m) => {
-    const opt = document.createElement("option");
-    opt.value = m;
-    const lower = m.toLowerCase();
-    if (lower.includes("shebxyd") || lower.includes("kofu") || lower.includes("aura") || lower.includes("kaze")) {
-      opt.textContent = `✦ ${m} (shebxyd)`;
-    } else if (lower.includes("qwen")) {
-      opt.textContent = `⭐ ${m} (Recomendado)`;
-    } else {
-      opt.textContent = m;
-    }
-    localGroup.appendChild(opt);
-  });
-  dom.modelSelect.appendChild(localGroup);
+  const seenLower = new Set();
+  const seenNorm = new Set();
 
-  const missingShebxyd = SHEBXYD_MODELS.filter(
-    (sm) => !models.some((m) => m.toLowerCase() === sm.value.toLowerCase())
-  );
-  if (missingShebxyd.length > 0) {
-    const hfGroup = document.createElement("optgroup");
-    hfGroup.label = "Modelos Enfocados";
-    missingShebxyd.forEach((sm) => {
+  if (installed.length > 0) {
+    const localGroup = document.createElement("optgroup");
+    localGroup.label = "Instalados en Ollama (Local)";
+    installed.forEach((m) => {
+      const lower = String(m || "").trim().toLowerCase();
+      if (!lower || seenLower.has(lower)) return;
+      seenLower.add(lower);
+      seenNorm.add(normalizeModelTag(lower));
+
       const opt = document.createElement("option");
-      opt.value = sm.value;
-      opt.textContent = sm.label;
-      hfGroup.appendChild(opt);
+      opt.value = m;
+      if (lower.includes("shebxyd") || lower.includes("kofu") || lower.includes("aura") || lower.includes("kaze")) {
+        opt.textContent = `✓ ✦ ${m} (shebxyd)`;
+      } else if (lower.includes("qwen")) {
+        opt.textContent = `✓ ⭐ ${m}`;
+      } else {
+        opt.textContent = `✓ ${m}`;
+      }
+      localGroup.appendChild(opt);
     });
-    dom.modelSelect.appendChild(hfGroup);
+    if (localGroup.children.length > 0) {
+      dom.modelSelect.appendChild(localGroup);
+    }
   }
 
+  const grouped = new Map();
+  const groupOrder = [
+    "Familia Qwen 2.5",
+    "Qwen 3 & Razonamiento",
+    "Modelos Edge & shebxyd",
+    "Gemma 3 / Phi-4 / Llama / Mistral"
+  ];
+  groupOrder.forEach((label) => grouped.set(label, []));
+
+  catalogEntries.forEach((entry) => {
+    const lower = entry.id.toLowerCase();
+    const norm = normalizeModelTag(lower);
+    if (seenLower.has(lower) || seenNorm.has(norm)) return;
+    seenLower.add(lower);
+    seenNorm.add(norm);
+
+    const groupLabel = getCatalogGroupLabel(entry);
+    if (!grouped.has(groupLabel)) grouped.set(groupLabel, []);
+    grouped.get(groupLabel).push(entry);
+  });
+
+  grouped.forEach((entries, label) => {
+    if (!entries || entries.length === 0) return;
+    const grp = document.createElement("optgroup");
+    grp.label = label;
+    entries.forEach((entry) => {
+      const opt = document.createElement("option");
+      opt.value = entry.id;
+      opt.textContent = entry.name && entry.name !== entry.id
+        ? `${entry.id} (${entry.name.replace(/\s*\([^)]*\)\s*$/, "")})`
+        : entry.id;
+      grp.appendChild(opt);
+    });
+    dom.modelSelect.appendChild(grp);
+  });
+
   if (!state.params.model) {
-    state.params.model = findPreferredModel(models);
+    state.params.model = findPreferredModel(installed);
   }
   ensureModelOptionExists(state.params.model);
   dom.modelSelect.value = state.params.model;
-  saveStateToStorage();
+  state.lastDropdownSignature = `${installed.join("\u0000")}||${catalogEntries.map((e) => e.id).join("\u0000")}||${state.params.model}`;
+
+  if (persist || state.params.model !== prevModel) {
+    saveStateToStorage();
+  }
+}
+
+async function fetchModelsCatalog() {
+  try {
+    const res = await fetch(`${API_BASE}/models/catalog`, {
+      signal: withTimeoutSignal(2500)
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && Array.isArray(data.models) && data.models.length > 0) {
+      const nextCatalog = {
+        models: data.models,
+        hub_resources: Array.isArray(data.hub_resources) ? data.hub_resources : BUILTIN_HUB_RESOURCES,
+        workflows: Array.isArray(data.workflows) ? data.workflows : BUILTIN_HUB_WORKFLOWS
+      };
+      const prevInstalledKey = state.availableModels.join("\u0000");
+      if (state.availableModels.length === 0 && Array.isArray(data.installed_models) && data.installed_models.length > 0) {
+        state.availableModels = data.installed_models;
+      }
+      const nextInstalledKey = state.availableModels.join("\u0000");
+      const prevIdsKey = (state.catalog?.models || []).map((m) => m.id).join("\u0000");
+      const nextIdsKey = nextCatalog.models.map((m) => m.id).join("\u0000");
+
+      state.catalog = nextCatalog;
+      if (prevIdsKey !== nextIdsKey || prevInstalledKey !== nextInstalledKey) {
+        populateModelDropdown(state.availableModels, false);
+        renderModelsHub();
+      }
+    }
+  } catch (_) {
+    // Mantiene el catálogo integrado de fallback
+  }
 }
 
 async function checkLocalEngineHealth(populateModels = false, forceRefresh = false) {
+  const prevModelsKey = state.availableModels.join("\u0000");
   try {
-    const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(2500) });
+    const res = await fetch(`${API_BASE}/health`, { signal: withTimeoutSignal(2500) });
     if (res.ok) {
       const data = await res.json();
-      dom.statusDot.className = "status-dot online";
-      dom.statusText.textContent = `Kofu v${data.version || "1.5"} Online`;
+      const shortVer = String(data.version || "1.5").split(".").slice(0, 2).join(".") || "1.5";
+      const ollamaOk = Boolean(data.ollama_available);
+
+      if (ollamaOk) {
+        dom.statusDot.className = "status-dot online";
+        dom.statusText.textContent = `Kofu v${shortVer} • Ollama OK`;
+      } else {
+        dom.statusDot.className = "status-dot warning";
+        dom.statusText.textContent = "Kofu OK • Ollama desconectado";
+      }
 
       let models = Array.isArray(data.ollama_modelos_instalados)
         ? data.ollama_modelos_instalados
         : [];
 
       if (forceRefresh) {
-        const mRes = await fetch(`${API_BASE}/ollama/models`).catch(() => null);
+        const mRes = await fetch(`${API_BASE}/ollama/models`, {
+          signal: withTimeoutSignal(3000)
+        }).catch(() => null);
         if (mRes && mRes.ok) {
           const mData = await mRes.json();
-          models = mData.models || models;
+          if (Array.isArray(mData.models)) {
+            models = mData.models;
+          }
         }
       }
 
       state.availableModels = models;
-      if (populateModels && models.length > 0) {
-        populateModelDropdown(models);
+      const nextModelsKey = models.join("\u0000");
+      if (populateModels && (nextModelsKey !== prevModelsKey || forceRefresh)) {
+        populateModelDropdown(models, false);
+        renderModelsHub();
       }
       return;
     }
   } catch (_) {}
 
-  // Fallback directo a Ollama usando el endpoint configurado
+  // Solo intenta Ollama directo si /health del backend falló o no es alcanzable
   try {
     const endpoint = getOllamaEndpoint();
-    const res = await fetch(`${endpoint}/api/tags`, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(`${endpoint}/api/tags`, { signal: withTimeoutSignal(1500) });
     if (res.ok) {
       const data = await res.json();
-      dom.statusDot.className = "status-dot online";
-      dom.statusText.textContent = "Ollama Directo";
-      if (populateModels && Array.isArray(data.models) && data.models.length > 0) {
-        const names = data.models.map((m) => m.name);
-        state.availableModels = names;
-        populateModelDropdown(names);
+      dom.statusDot.className = "status-dot warning";
+      dom.statusText.textContent = "Ollama Directo • Sin Backend";
+      const names = Array.isArray(data.models) ? data.models.map((m) => m.name) : [];
+      state.availableModels = names;
+      const nextModelsKey = names.join("\u0000");
+      if (populateModels && (nextModelsKey !== prevModelsKey || forceRefresh)) {
+        populateModelDropdown(names, false);
+        renderModelsHub();
       }
       return;
     }
   } catch (_) {}
 
-  dom.statusDot.className = "status-dot";
-  dom.statusText.textContent = "Servidor no detectado";
+  dom.statusDot.className = "status-dot offline";
+  dom.statusText.textContent = "Servidor y Ollama desconectados";
+  if (populateModels && forceRefresh) {
+    populateModelDropdown(state.availableModels, false);
+    renderModelsHub();
+  }
 }
 
 async function loadTemplates() {
   try {
-    const res = await fetch(`${API_BASE}/templates`);
+    const res = await fetch(`${API_BASE}/templates`, {
+      signal: withTimeoutSignal(8000)
+    });
     if (!res.ok) return;
     state.allTemplates = await res.json();
     updateTemplateDropdown();
@@ -1413,7 +2752,7 @@ function updateTemplateDropdown() {
 }
 
 /* ==========================================================================
-   HUBS: PLANTILLAS, MODELOS QWEN Y MODALES ACCESIBLES
+   HUBS: PLANTILLAS, MODELOS & FLUJOS DEL HUB
    ========================================================================== */
 function openModal(backdrop, focusTarget) {
   state.lastFocusedElement = document.activeElement;
@@ -1442,7 +2781,9 @@ async function fetchTemplatePacks() {
   dom.templatesGrid.innerHTML =
     '<div style="grid-column: 1/-1; text-align:center; padding: 20px; color: var(--text-muted);">Cargando catálogo oficial de plantillas...</div>';
   try {
-    const res = await fetch(`${API_BASE}/templates/packages`);
+    const res = await fetch(`${API_BASE}/templates/packages`, {
+      signal: withTimeoutSignal(8000)
+    });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -1480,10 +2821,11 @@ function renderTemplatePacks(packs) {
     const downloadHref = p.filename
       ? `${API_BASE}/templates/packages/download/${encodeURIComponent(p.filename)}`
       : "#";
+    const tplCount = p.template_count ?? p.templates_count ?? 6;
     card.innerHTML = `
       <div class="pack-card-header">
         <span class="pack-card-icon" aria-hidden="true">${escapeHtml(p.icon || "📦")}</span>
-        <span class="pack-card-badge">${escapeHtml(p.templates_count || 6)} Plantillas</span>
+        <span class="pack-card-badge">${escapeHtml(tplCount)} Plantillas</span>
       </div>
       <div class="pack-card-title">${escapeHtml(p.title || p.name || "Paquete")}</div>
       <p class="pack-card-desc">${escapeHtml(p.description || "")}</p>
@@ -1496,7 +2838,8 @@ function renderTemplatePacks(packs) {
 }
 
 function openModelsHub() {
-  openModal(dom.modelsModalBackdrop, dom.closeModelsModal);
+  renderModelsHub();
+  openModal(dom.modelsModalBackdrop, dom.modelsHubSearch || dom.closeModelsModal);
 }
 
 function closeModelsHub() {
@@ -1528,70 +2871,361 @@ function switchModelTab(tabId) {
   });
 }
 
-function initCopyButtons() {
-  document.querySelectorAll(".copy-cmd-btn").forEach((btn) => {
-    btn.dataset.originalLabel = btn.textContent || "📋";
-    btn.setAttribute("aria-label", `Copiar comando ${btn.getAttribute("data-copy") || ""}`);
-    btn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const textToCopy = btn.getAttribute("data-copy");
-      if (!textToCopy) return;
+function matchesHubSearch(item, query) {
+  if (!query) return true;
+  const docType = item.doc_type ?? (item.format === "chat" ? "" : item.format) ?? "";
+  const model = item.model ?? item.recommended_model ?? "";
+  const prompt = item.prompt ?? item.topic ?? "";
+  const haystack = [
+    item.id,
+    item.name,
+    item.title,
+    item.family,
+    item.badge,
+    item.description,
+    item.command,
+    model,
+    docType,
+    item.format,
+    item.template,
+    prompt,
+    ...(Array.isArray(item.recommended_for) ? item.recommended_for : [])
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(query);
+}
 
-      try {
-        await navigator.clipboard.writeText(textToCopy);
-        btn.textContent = "✓ Copiado";
-        btn.classList.add("copied");
-        setTimeout(() => {
-          btn.textContent = btn.dataset.originalLabel || "📋";
-          btn.classList.remove("copied");
-        }, 2000);
-      } catch (_) {
-        btn.textContent = "Error";
-        setTimeout(() => {
-          btn.textContent = btn.dataset.originalLabel || "📋";
-        }, 2000);
-      }
-    });
+function buildModelOrResourceCardHtml(entry, installedList) {
+  const isSelectable = entry.selectable === true && Boolean(entry.id);
+  const isInstalled = isSelectable ? (Boolean(entry.installed) || isModelInstalled(entry.id, installedList)) : false;
+  const badgeUpper = String(entry.badge || "").toUpperCase();
+  let badgeVariant = "";
+  if (badgeUpper.includes("CÓDIGO") || badgeUpper.includes("CODER") || badgeUpper.includes("REASON")) {
+    badgeVariant = "specialized";
+  } else if (badgeUpper.includes("ALTA") || badgeUpper.includes("14B") || badgeUpper.includes("12B")) {
+    badgeVariant = "quality";
+  } else if (badgeUpper.includes("LIGERO") || badgeUpper.includes("EDGE") || badgeUpper.includes("1.7B")) {
+    badgeVariant = "lightweight";
+  } else if (badgeUpper.includes("ENTERPRISE") || badgeUpper.includes("32B")) {
+    badgeVariant = "premium";
+  }
+
+  const installedBadgeHtml = isInstalled
+    ? '<span class="model-installed-badge">✓ Instalado</span>'
+    : "";
+
+  const ctxLabel = entry.context_window
+    ? `${Math.round(entry.context_window / 1024)}k ctx`
+    : "";
+  const recTags = Array.isArray(entry.recommended_for) ? entry.recommended_for : [];
+  const metaPillsHtml =
+    ctxLabel || recTags.length > 0
+      ? `<div class="model-meta-tags">
+          ${ctxLabel ? `<span class="model-meta-pill">${escapeHtml(ctxLabel)}</span>` : ""}
+          ${recTags.map((r) => `<span class="model-meta-pill">${escapeHtml(r)}</span>`).join("")}
+        </div>`
+      : "";
+
+  const cmdHtml = entry.command
+    ? `<div class="model-code-box">
+        <code>${escapeHtml(entry.command)}</code>
+        <button type="button" class="copy-cmd-btn" data-copy="${escapeHtml(entry.command)}" title="Copiar comando" aria-label="Copiar comando ${escapeHtml(entry.command)}">📋</button>
+      </div>`
+    : "";
+
+  const useModelBtnHtml = isSelectable
+    ? `<button type="button" class="btn-use-model" data-model="${escapeHtml(entry.id)}">Seleccionar en Kofu</button>`
+    : "";
+
+  const safeUrl = isSafeUrl(entry.url) ? entry.url : "";
+  const linkLabel =
+    entry.link_label ||
+    (safeUrl.includes("ollama.com") ? "Ver en Ollama ↗" : "Hugging Face ↗");
+  const linkClass = !useModelBtnHtml ? "model-link-btn primary" : "model-link-btn";
+  const linkHtml = safeUrl
+    ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="${linkClass}">${escapeHtml(linkLabel)}</a>`
+    : "";
+
+  return `
+    <div class="model-card ${entry.featured ? "featured" : ""}">
+      <div class="model-card-badges-row">
+        <span class="model-card-badge ${badgeVariant}">${escapeHtml(entry.badge || entry.family || "MODELO")}</span>
+        ${installedBadgeHtml}
+      </div>
+      <div class="model-card-header">
+        <h4>${escapeHtml(entry.name || entry.id)}</h4>
+        ${entry.size_label ? `<span class="model-size-tag">${escapeHtml(entry.size_label)}</span>` : ""}
+      </div>
+      <p class="model-card-desc">${escapeHtml(entry.description || "")}</p>
+      ${metaPillsHtml}
+      ${cmdHtml}
+      <div class="model-card-actions">
+        ${useModelBtnHtml}
+        ${linkHtml}
+      </div>
+    </div>
+  `;
+}
+
+function buildWorkflowCardHtml(wf) {
+  const docType = wf.doc_type ?? (wf.format === "chat" ? "" : wf.format) ?? "";
+  const model = wf.model ?? wf.recommended_model ?? "";
+  const prompt = wf.prompt ?? wf.topic ?? "";
+  const formatLabel =
+    docType === "word"
+      ? "Word (.docx)"
+      : docType === "powerpoint"
+      ? "PowerPoint (.pptx)"
+      : "Chat Técnico";
+
+  return `
+    <div class="model-card workflow-card featured">
+      <div class="model-card-badges-row">
+        <span class="model-card-badge specialized">${escapeHtml(wf.badge || "FLUJO HUB")}</span>
+        <span class="model-size-tag">${escapeHtml(formatLabel)}</span>
+      </div>
+      <div class="model-card-header">
+        <h4>${escapeHtml(wf.title || "Flujo Kofu")}</h4>
+      </div>
+      <p class="model-card-desc">${escapeHtml(wf.description || "")}</p>
+      <div class="model-meta-tags">
+        ${model ? `<span class="model-meta-pill">Modelo: ${escapeHtml(model)}</span>` : ""}
+        ${wf.template ? `<span class="model-meta-pill">${escapeHtml(wf.template.replace(/\.[^.]+$/, ""))}</span>` : ""}
+      </div>
+      <div class="model-card-actions">
+        <button
+          type="button"
+          class="btn-use-workflow"
+          data-prompt="${escapeHtml(prompt)}"
+          data-type="${escapeHtml(docType)}"
+          data-template="${escapeHtml(wf.template || "")}"
+          data-model="${escapeHtml(model)}"
+        >Usar flujo</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderModelsHub() {
+  if (!dom.modelsModal) return;
+
+  const query = state.hubSearchQuery || "";
+  const installedList = state.availableModels || [];
+  const models = Array.isArray(state.catalog?.models) ? state.catalog.models : BUILTIN_MODEL_CATALOG;
+  const resources = Array.isArray(state.catalog?.hub_resources) ? state.catalog.hub_resources : BUILTIN_HUB_RESOURCES;
+  const workflows = Array.isArray(state.catalog?.workflows) ? state.catalog.workflows : BUILTIN_HUB_WORKFLOWS;
+
+  const allCombined = [...models, ...resources];
+
+  const byTab = {
+    shebxyd: [],
+    ollama: [],
+    specialized: [],
+    huggingface: [],
+    finetuning: []
+  };
+
+  allCombined.forEach((item) => {
+    if (!matchesHubSearch(item, query)) return;
+    const rawTab = String(item.tab || "ollama").toLowerCase();
+    const targetTab = rawTab === "reasoning" ? "specialized" : rawTab;
+    if (byTab[targetTab]) {
+      byTab[targetTab].push(item);
+    }
   });
 
-  document.querySelectorAll(".btn-use-model").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const modelName = btn.getAttribute("data-model");
+  const filteredWorkflows = workflows.filter((wf) => matchesHubSearch(wf, query));
+
+  const renderGrid = (gridEl, items, renderer, emptyMsg) => {
+    if (!gridEl) return;
+    if (!items || items.length === 0) {
+      gridEl.innerHTML = `<div class="models-empty-state">${escapeHtml(emptyMsg)}</div>`;
+      return;
+    }
+    gridEl.innerHTML = items.map(renderer).join("");
+  };
+
+  const emptySearchMsg = query
+    ? `No hay coincidencias para "${query}" en esta categoría.`
+    : "No hay entradas disponibles en esta categoría.";
+
+  renderGrid(
+    dom.gridShebxyd,
+    byTab.shebxyd,
+    (m) => buildModelOrResourceCardHtml(m, installedList),
+    emptySearchMsg
+  );
+  renderGrid(
+    dom.gridOllama,
+    byTab.ollama,
+    (m) => buildModelOrResourceCardHtml(m, installedList),
+    emptySearchMsg
+  );
+  renderGrid(
+    dom.gridSpecialized,
+    byTab.specialized,
+    (m) => buildModelOrResourceCardHtml(m, installedList),
+    emptySearchMsg
+  );
+  renderGrid(
+    dom.gridWorkflows,
+    filteredWorkflows,
+    (wf) => buildWorkflowCardHtml(wf),
+    emptySearchMsg
+  );
+  renderGrid(
+    dom.gridHuggingface,
+    byTab.huggingface,
+    (m) => buildModelOrResourceCardHtml(m, installedList),
+    emptySearchMsg
+  );
+  renderGrid(
+    dom.gridFinetuning,
+    byTab.finetuning,
+    (m) => buildModelOrResourceCardHtml(m, installedList),
+    emptySearchMsg
+  );
+
+  const visibleCount =
+    byTab.shebxyd.length +
+    byTab.ollama.length +
+    byTab.specialized.length +
+    byTab.huggingface.length +
+    byTab.finetuning.length +
+    filteredWorkflows.length;
+
+  if (dom.modelsCountBadge) {
+    dom.modelsCountBadge.textContent = `${visibleCount} Modelos y Entradas`;
+  }
+}
+
+function initModelsModalDelegation() {
+  if (!dom.modelsModal) return;
+
+  dom.modelsModal.addEventListener("click", async (e) => {
+    const copyBtn = e.target.closest(".copy-cmd-btn");
+    if (copyBtn) {
+      e.stopPropagation();
+      const textToCopy = copyBtn.getAttribute("data-copy");
+      if (!textToCopy) return;
+      const originalLabel = copyBtn.dataset.originalLabel || copyBtn.textContent || "📋";
+      copyBtn.dataset.originalLabel = originalLabel;
+
+      try {
+        await copyTextToClipboard(textToCopy);
+        copyBtn.textContent = "✓ Copiado";
+        copyBtn.classList.add("copied");
+        setTimeout(() => {
+          copyBtn.textContent = originalLabel;
+          copyBtn.classList.remove("copied");
+        }, 2000);
+      } catch (_) {
+        copyBtn.textContent = "Error";
+        setTimeout(() => {
+          copyBtn.textContent = originalLabel;
+        }, 2000);
+      }
+      return;
+    }
+
+    const useModelBtn = e.target.closest(".btn-use-model");
+    if (useModelBtn) {
+      const modelName = useModelBtn.getAttribute("data-model");
       if (!modelName) return;
       state.params.model = modelName;
       ensureModelOptionExists(modelName);
-      if (dom.modelSelect) dom.modelSelect.value = modelName;
+      if (dom.modelSelect) dom.modelSelect.value = state.params.model;
       saveStateToStorage();
       closeModelsHub();
-      showToast(`Modelo activo: ${modelName}`, "success");
-    });
+      showToast(`Modelo activo: ${state.params.model}`, "success");
+      return;
+    }
+
+    const workflowBtn = e.target.closest(".btn-use-workflow");
+    if (workflowBtn) {
+      const prompt = workflowBtn.getAttribute("data-prompt") || "";
+      const docType = workflowBtn.getAttribute("data-type") || "";
+      const template = workflowBtn.getAttribute("data-template") || "";
+      const model = workflowBtn.getAttribute("data-model") || "";
+
+      applyComposerPreset({ prompt, docType, template, model });
+      closeModelsHub();
+      if (dom.promptInput) dom.promptInput.focus();
+      showToast("Flujo cargado en el compositor.", "success");
+    }
   });
 }
 
 /* ==========================================================================
    PARSER MARKDOWN SEGURO POR BLOQUES
    ========================================================================== */
+function decodeHtmlEntities(str) {
+  return String(str)
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
 function renderInlineMarkdown(escapedText) {
+  const placeholders = [];
+  const stashToken = (html) => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `\uE000KOFU_TOK_${idx}\uE000`;
+  };
+  const restoreTokens = (str) =>
+    str.replace(/\uE000KOFU_TOK_(\d+)\uE000/g, (_, idx) => placeholders[Number(idx)] ?? "");
+
+  const formatEmphasis = (str) => {
+    let s = str.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>");
+    return s;
+  };
+
   let out = escapedText;
-  // Inline code first
-  out = out.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
-  // Bold
-  out = out.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
-  // Italic
-  out = out.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>");
-  // Safe links [label](url)
+  // 1. Protect inline code spans first so *, **, and [text](url) inside code are untouched
+  out = out.replace(/`([^`\n]+)`/g, (_, codeBody) =>
+    stashToken(`<code class="inline-code">${codeBody}</code>`)
+  );
+
+  // 2. Protect [label](url) links before bold/italic so URLs with * or _ are never corrupted
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, rawUrl) => {
-    const decodedUrl = rawUrl.replace(/&amp;/g, "&");
-    if (!isSafeUrl(decodedUrl)) return label;
-    return `<a href="${escapeHtml(decodedUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const decodedUrl = decodeHtmlEntities(rawUrl);
+    if (!isSafeUrl(decodedUrl)) {
+      return restoreTokens(formatEmphasis(label));
+    }
+    const safeLabel = restoreTokens(formatEmphasis(label));
+    return stashToken(
+      `<a href="${escapeHtml(decodedUrl)}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`
+    );
   });
-  return out;
+
+  // 3. Apply bold and italic to remaining text
+  out = formatEmphasis(out);
+
+  // 4. Restore stashed inline code and link tokens
+  return restoreTokens(out);
+}
+
+function isMarkdownTableStart(lines, idx) {
+  return (
+    idx + 1 < lines.length &&
+    lines[idx].includes("|") &&
+    /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[idx + 1])
+  );
 }
 
 function renderMarkdown(rawText) {
   if (!rawText) return "";
 
-  const lines = String(rawText).replace(/\r\n/g, "\n").split("\n");
+  const { visibleText } = extractThinkingAndContent(rawText);
+  if (!visibleText) return "";
+
+  const lines = String(visibleText).replace(/\r\n/g, "\n").split("\n");
   const htmlBlocks = [];
   let i = 0;
 
@@ -1599,12 +3233,15 @@ function renderMarkdown(rawText) {
     const line = lines[i];
 
     // Fenced code block
-    const fenceMatch = line.match(/^```([\w+-]*)\s*$/);
+    const fenceMatch = line.match(/^\s*(`{3,})(.*)$/);
     if (fenceMatch) {
-      const lang = fenceMatch[1] || "code";
+      const fence = fenceMatch[1];
+      const info = (fenceMatch[2] || "").trim();
+      const lang = info.split(/\s+/)[0] || "code";
+      const closeRe = new RegExp(`^\\s*\`{${fence.length},}\\s*$`);
       const codeLines = [];
       i++;
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+      while (i < lines.length && !closeRe.test(lines[i])) {
         codeLines.push(lines[i]);
         i++;
       }
@@ -1677,11 +3314,7 @@ function renderMarkdown(rawText) {
     }
 
     // Markdown table
-    if (
-      line.includes("|") &&
-      i + 1 < lines.length &&
-      /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1])
-    ) {
+    if (isMarkdownTableStart(lines, i)) {
       const parseRow = (rowStr) =>
         rowStr
           .trim()
@@ -1710,13 +3343,18 @@ function renderMarkdown(rawText) {
     while (
       i < lines.length &&
       lines[i].trim() !== "" &&
-      !/^```/.test(lines[i]) &&
+      !/^\s*`{3,}/.test(lines[i]) &&
       !/^(#{1,4})\s+/.test(lines[i]) &&
       !/^>\s?/.test(lines[i]) &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
-      !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i])
+      !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i]) &&
+      !isMarkdownTableStart(lines, i)
     ) {
+      paraLines.push(renderInlineMarkdown(escapeHtml(lines[i])));
+      i++;
+    }
+    if (paraLines.length === 0) {
       paraLines.push(renderInlineMarkdown(escapeHtml(lines[i])));
       i++;
     }
@@ -1731,7 +3369,7 @@ function bindCodeBlockCopyButtons(container) {
     btn.onclick = async () => {
       const codeEl = btn.closest(".code-block-wrapper").querySelector("code");
       try {
-        await navigator.clipboard.writeText(codeEl.textContent);
+        await copyTextToClipboard(codeEl.textContent);
         btn.textContent = "¡Copiado!";
         setTimeout(() => (btn.textContent = "Copiar código"), 1400);
       } catch (_) {
@@ -1806,6 +3444,7 @@ function updateTokenMetrics(count) {
 }
 
 function clearCurrentChat() {
+  if (state.isGenerating) stopGeneration();
   const chat = getActiveConversation();
   if (!chat) return;
   chat.messages = [];
@@ -1827,13 +3466,17 @@ function exportCurrentChatMarkdown() {
     mdLines.push(`${title}\n\n${m.content}\n`);
   });
 
-  downloadBlob(mdLines.join("\n"), `${chat.title.replace(/\s+/g, "_")}.md`, "text/markdown");
+  const safeTitle =
+    (chat.title || "kofu_chat")
+      .replace(/[/\\:*?"<>|\s]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "kofu_chat";
+  downloadBlob(mdLines.join("\n"), `${safeTitle}.md`, "text/markdown");
 }
 
 function exportFullDatabaseJson() {
   const exportPayload = {
     theme: state.theme,
-    params: state.params,
+    params: { ...state.params, apiKey: "" },
     conversations: state.conversations,
     activeChatId: state.activeChatId
   };
@@ -1857,6 +3500,7 @@ function importDatabaseJson(e) {
       if (valid.length === 0 && imported.conversations.length > 0) {
         throw new Error("Ninguna conversación válida encontrada");
       }
+      if (state.isGenerating) stopGeneration();
       state.conversations = valid;
       state.activeChatId = state.conversations[0]?.id || null;
       if (!state.activeChatId) {
@@ -1873,6 +3517,72 @@ function importDatabaseJson(e) {
   };
   reader.onerror = () => showToast("No se pudo leer el archivo JSON.", "error");
   reader.readAsText(file);
+}
+
+function withTimeoutSignal(ms) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return AbortSignal.timeout(ms);
+  }
+  return undefined;
+}
+
+async function copyTextToClipboard(text) {
+  const value = String(text ?? "");
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch (_) {
+      // Fallback to execCommand below (e.g. non-HTTPS or PyWebView)
+    }
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } finally {
+    textarea.remove();
+  }
+  if (!ok) {
+    throw new Error("No se pudo copiar al portapapeles.");
+  }
+}
+
+function trapModalFocus(e, backdrop) {
+  const focusable = Array.from(
+    backdrop.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null && !el.closest("[hidden]"));
+
+  if (focusable.length === 0) {
+    e.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first || !backdrop.contains(document.activeElement)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (document.activeElement === last || !backdrop.contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function isNearBottom(threshold = 120) {
+  if (!dom.chatViewport) return true;
+  const { scrollHeight, scrollTop, clientHeight } = dom.chatViewport;
+  return scrollHeight - scrollTop - clientHeight < threshold;
 }
 
 function downloadBlob(content, filename, mimeType) {

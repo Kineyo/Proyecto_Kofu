@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest httpx
+
+      - name: Compile native library & C++ launcher
+        run: |
+          g++ -std=c++17 -O3 -Wall -Wextra -shared -fPIC native/kofu_native.cpp -o native/libkofu_native.so
+          g++ -std=c++17 -O2 -Wall -Wextra launcher.cpp -o kofu-launcher
+
+      - name: Run tests
+        run: pytest -q

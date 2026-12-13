@@ -8,10 +8,13 @@ venv/
 build/
 dist/
 *.spec
+!kofu.spec
 *.deb
 *.rpm
 *.pkg.tar.zst
 *.exe
+kofu-launcher
+*.rar
 
 # Python
 __pycache__/
@@ -24,6 +27,7 @@ CONTEXTO
 .vscode/
 *.code-workspace
 .obsidian/
+.ignore/*
 
 # App output and specific ignores
 output/
@@ -38,3 +42,12 @@ Archivos_Extra/
 *_temp.*
 *.tmp
 auto_compile_linux.sh
+.pytest_cache/
+.kofu_cache/
+.port
+
+# Native compiled libraries and local GGUF models
+native/*.so
+native/*.dll
+native/*.dylib
+models/*.gguf

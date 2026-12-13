@@ -1,19 +1,31 @@
 # -*- coding: utf-8 -*-
 import json
+import os
 import re
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Type, TypeVar
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from config import (
     DEFAULT_OLLAMA_URL,
     DEFAULT_OLLAMA_MODELS,
+    OLLAMA_KEEP_ALIVE,
     OLLAMA_TIMEOUT_CHECK,
     OLLAMA_TIMEOUT_GENERATE,
     NO_MODEL_ERROR_MESSAGE,
 )
+
+try:
+    import native_bridge
+except ImportError:
+    native_bridge = None  # type: ignore[assignment]
+
+# Seams de prueba: permiten que unittest.mock.patch("ollama_client.requests.get/post") siga funcionando.
+_ORIG_REQUESTS_GET = requests.get
+_ORIG_REQUESTS_POST = requests.post
 
 T = TypeVar("T")
 
@@ -24,16 +36,59 @@ class NoModelAvailableError(RuntimeError):
         super().__init__(message)
 
 
+class GenerationCancelledError(RuntimeError):
+    """Error lanzado cuando una generación es cancelada explícitamente por el usuario."""
+
+
 class OllamaEngine:
-    def __init__(self, base_url: Optional[str] = None, timeout: int = OLLAMA_TIMEOUT_CHECK):
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        timeout: int = OLLAMA_TIMEOUT_CHECK,
+        keep_alive: Optional[str] = None,
+    ):
         self.base_url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/")
         if self.base_url and not self.base_url.startswith(("http://", "https://")):
             self.base_url = f"http://{self.base_url}"
         self.timeout = timeout
+        self.keep_alive = (keep_alive or os.getenv("OLLAMA_KEEP_ALIVE", OLLAMA_KEEP_ALIVE)).strip() or "10m"
         self._cached_models: List[str] = []
         self._last_model_check: float = 0.0
-        self._cache_ttl = 4.0  # seconds
+        self._last_check_failed: bool = False
+        self._cache_ttl = 15.0  # seconds
+        self._neg_cache_ttl = 2.5  # seconds
         self._cache_lock = threading.Lock()
+        self._thread_local = threading.local()
+        self._llama_server_models: set = set()
+        self._llama_server_url: str = ""
+
+    @staticmethod
+    def _get_llama_server_url() -> str:
+        url = (os.getenv("LLAMA_SERVER_URL", "http://127.0.0.1:11435") or "http://127.0.0.1:11435").strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            url = f"http://{url}"
+        return url.replace("://0.0.0.0", "://127.0.0.1")
+
+    def _get_session(self) -> requests.Session:
+        sess = getattr(self._thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+            sess.mount("http://", adapter)
+            sess.mount("https://", adapter)
+            sess.headers.update({"Connection": "keep-alive"})
+            self._thread_local.session = sess
+        return sess
+
+    def _http_get(self, url: str, **kwargs: Any) -> requests.Response:
+        if requests.get is not _ORIG_REQUESTS_GET:
+            return requests.get(url, **kwargs)
+        return self._get_session().get(url, **kwargs)
+
+    def _http_post(self, url: str, **kwargs: Any) -> requests.Response:
+        if requests.post is not _ORIG_REQUESTS_POST:
+            return requests.post(url, **kwargs)
+        return self._get_session().post(url, **kwargs)
 
     @property
     def available(self) -> bool:
@@ -42,23 +97,61 @@ class OllamaEngine:
     def _fetch_available_models(self, force: bool = False) -> List[str]:
         now = time.time()
         with self._cache_lock:
-            if not force and self._cached_models and (now - self._last_model_check) < self._cache_ttl:
-                return list(self._cached_models)
+            if not force:
+                if self._cached_models and (now - self._last_model_check) < self._cache_ttl:
+                    return list(self._cached_models)
+                if not self._cached_models and self._last_check_failed and (now - self._last_model_check) < self._neg_cache_ttl:
+                    return []
 
         try:
-            resp = requests.get(f"{self.base_url}/api/tags", timeout=self.timeout)
+            resp = self._http_get(
+                f"{self.base_url}/api/tags",
+                timeout=(1.0, float(self.timeout)),
+            )
             if resp.status_code == 200:
                 models = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
-                with self._cache_lock:
-                    self._cached_models = models
-                    self._last_model_check = time.time()
-                return list(models)
+                if models:
+                    with self._cache_lock:
+                        self._llama_server_models.clear()
+                        self._llama_server_url = ""
+                        self._cached_models = models
+                        self._last_model_check = time.time()
+                        self._last_check_failed = False
+                    return list(models)
         except Exception:
             pass
 
+        if os.getenv("KOFU_LLAMA_SERVER_ACTIVE") == "1":
+            llama_url = self._get_llama_server_url()
+            try:
+                resp = self._http_get(
+                    f"{llama_url}/v1/models",
+                    timeout=(1.0, float(self.timeout)),
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    llama_models = [
+                        m.get("id", "")
+                        for m in (payload.get("data", []) if isinstance(payload, dict) else [])
+                        if isinstance(m, dict) and m.get("id")
+                    ]
+                    if llama_models:
+                        with self._cache_lock:
+                            self._llama_server_url = llama_url
+                            self._llama_server_models = set(llama_models)
+                            self._cached_models = llama_models
+                            self._last_model_check = time.time()
+                            self._last_check_failed = False
+                        return list(llama_models)
+            except Exception:
+                pass
+
         with self._cache_lock:
+            self._llama_server_models.clear()
+            self._llama_server_url = ""
             self._cached_models = []
-            self._last_model_check = 0.0
+            self._last_model_check = time.time()
+            self._last_check_failed = True
         return []
 
     def listar_modelos(self, force: bool = False) -> List[str]:
@@ -79,12 +172,18 @@ class OllamaEngine:
             for m in available_models:
                 if m.lower() == req_low:
                     return m
-            # 3. Coincidencia exacta por nombre base (ej. "qwen2.5:7b" o "qwen2.5" -> "qwen2.5:latest")
+            # 3. Si no se especificó tag, priorizar ":latest" antes de cualquier tag arbitrario
+            if ":" not in req_low:
+                latest_target = f"{req_low}:latest"
+                for m in available_models:
+                    if m.lower() == latest_target:
+                        return m
+            # 4. Coincidencia exacta por nombre base (ej. "qwen2.5:7b" o "qwen2.5" -> "qwen2.5:3b")
             req_base = req_low.split(":")[0]
             for m in available_models:
                 if m.lower().split(":")[0] == req_base:
                     return m
-            # 4. Coincidencia parcial
+            # 5. Coincidencia parcial
             for m in available_models:
                 if req_low in m.lower():
                     return m
@@ -106,6 +205,142 @@ class OllamaEngine:
         # Fallback: primer modelo disponible
         return available_models[0]
 
+    def _generate_llama_server(
+        self,
+        prompt: str,
+        model: str,
+        llama_url: str,
+        temperature: float = 0.7,
+        num_predict: int = 2048,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+        repeat_penalty: Optional[float] = None,
+        timeout: int = OLLAMA_TIMEOUT_GENERATE,
+        system_prompt: Optional[str] = None,
+        format: Optional[Any] = None,
+        stream: bool = False,
+        stream_cb: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        if cancel_event is not None and cancel_event.is_set():
+            return ""
+
+        messages: List[Dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": num_predict,
+            "stream": bool(stream),
+        }
+        if top_p is not None:
+            payload["top_p"] = top_p
+        if top_k is not None:
+            payload["top_k"] = top_k
+        if repeat_penalty is not None:
+            payload["repeat_penalty"] = repeat_penalty
+        if format is not None:
+            if isinstance(format, dict):
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "kofu_response", "schema": format},
+                }
+            else:
+                payload["response_format"] = {"type": "json_object"}
+
+        req_timeout = (2.0, float(timeout))
+        endpoint = f"{llama_url}/v1/chat/completions"
+
+        try:
+            if payload["stream"]:
+                chunks: List[str] = []
+                with self._http_post(
+                    endpoint,
+                    json=payload,
+                    timeout=req_timeout,
+                    stream=True,
+                ) as resp:
+                    if resp.status_code >= 400:
+                        err_detail = ""
+                        try:
+                            err_json = resp.json()
+                            if isinstance(err_json, dict) and err_json.get("error"):
+                                err_obj = err_json["error"]
+                                err_msg = err_obj.get("message", err_obj) if isinstance(err_obj, dict) else err_obj
+                                err_detail = f": {err_msg}"
+                        except Exception:
+                            pass
+                        raise RuntimeError(f"llama-server devolvió estado HTTP {resp.status_code}{err_detail}.")
+
+                    for raw_line in resp.iter_lines(decode_unicode=False):
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        if not raw_line:
+                            continue
+                        line = (
+                            raw_line.decode("utf-8", errors="replace")
+                            if isinstance(raw_line, (bytes, bytearray))
+                            else str(raw_line)
+                        ).strip()
+                        if not line or line.startswith(":"):
+                            continue
+                        if line.startswith("data:"):
+                            line = line[5:].strip()
+                        if line == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(data, dict) and data.get("error"):
+                            raise RuntimeError(f"llama-server devolvió un error: {data['error']}")
+                        choices = data.get("choices") or [] if isinstance(data, dict) else []
+                        if choices and isinstance(choices[0], dict):
+                            delta = choices[0].get("delta") or {}
+                            piece = delta.get("content") or ""
+                            if piece:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    break
+                                chunks.append(piece)
+                                if stream_cb:
+                                    stream_cb(piece)
+                return "".join(chunks).strip()
+
+            resp = self._http_post(
+                endpoint,
+                json=payload,
+                timeout=req_timeout,
+            )
+            if resp.status_code >= 400:
+                err_detail = ""
+                try:
+                    err_json = resp.json()
+                    if isinstance(err_json, dict) and err_json.get("error"):
+                        err_obj = err_json["error"]
+                        err_msg = err_obj.get("message", err_obj) if isinstance(err_obj, dict) else err_obj
+                        err_detail = f": {err_msg}"
+                except Exception:
+                    pass
+                raise RuntimeError(f"llama-server devolvió estado HTTP {resp.status_code}{err_detail}.")
+            data = resp.json()
+            if isinstance(data, dict) and data.get("error"):
+                raise RuntimeError(f"llama-server devolvió un error: {data['error']}")
+            choices = data.get("choices") or [] if isinstance(data, dict) else []
+            msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+            return str(msg.get("content") or "").strip()
+        except requests.exceptions.ConnectionError as e:
+            raise RuntimeError("llama-server no responde en la ruta configurada.") from e
+        except requests.exceptions.Timeout as e:
+            raise RuntimeError(f"Tiempo de espera agotado tras {timeout}s en llama-server.") from e
+        except RuntimeError:
+            raise
+        except (KeyError, IndexError, json.JSONDecodeError) as e:
+            raise RuntimeError(f"Respuesta inesperada de llama-server: {e}") from e
+
     def _generate(
         self,
         prompt: str,
@@ -121,7 +356,36 @@ class OllamaEngine:
         format: Optional[Any] = None,
         stream: bool = False,
         stream_cb: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
+        if cancel_event is not None and cancel_event.is_set():
+            return ""
+
+        with self._cache_lock:
+            use_llama = (
+                os.getenv("KOFU_LLAMA_SERVER_ACTIVE") == "1"
+                and model in self._llama_server_models
+            )
+            llama_url = self._llama_server_url or self._get_llama_server_url()
+
+        if use_llama:
+            return self._generate_llama_server(
+                prompt=prompt,
+                model=model,
+                llama_url=llama_url,
+                temperature=temperature,
+                num_predict=num_predict,
+                top_p=top_p,
+                top_k=top_k,
+                repeat_penalty=repeat_penalty,
+                timeout=timeout,
+                system_prompt=system_prompt,
+                format=format,
+                stream=stream,
+                stream_cb=stream_cb,
+                cancel_event=cancel_event,
+            )
+
         options: Dict[str, Any] = {
             "temperature": temperature,
             "num_predict": num_predict,
@@ -138,34 +402,56 @@ class OllamaEngine:
         payload: Dict[str, Any] = {
             "model": model,
             "prompt": prompt,
-            "stream": bool(stream and stream_cb is not None),
+            "stream": bool(stream),
+            "keep_alive": self.keep_alive,
             "options": options,
         }
         if system_prompt:
             payload["system"] = system_prompt
         if format is not None:
             payload["format"] = format
+            payload["think"] = False
+
+        req_timeout = (2.0, float(timeout))
 
         try:
             if payload["stream"]:
                 chunks: List[str] = []
-                with requests.post(
+                with self._http_post(
                     f"{self.base_url}/api/generate",
                     json=payload,
-                    timeout=timeout,
+                    timeout=req_timeout,
                     stream=True,
                 ) as resp:
                     if resp.status_code >= 400:
-                        raise RuntimeError(f"Ollama devolvió estado HTTP {resp.status_code}.")
-                    for line in resp.iter_lines(decode_unicode=True):
-                        if not line:
+                        err_detail = ""
+                        try:
+                            err_json = resp.json()
+                            if isinstance(err_json, dict) and err_json.get("error"):
+                                err_detail = f": {err_json['error']}"
+                        except Exception:
+                            pass
+                        raise RuntimeError(f"Ollama devolvió estado HTTP {resp.status_code}{err_detail}.")
+                    for raw_line in resp.iter_lines(decode_unicode=False):
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        if not raw_line:
                             continue
+                        line = (
+                            raw_line.decode("utf-8", errors="replace")
+                            if isinstance(raw_line, (bytes, bytearray))
+                            else str(raw_line)
+                        )
                         try:
                             data = json.loads(line)
                         except json.JSONDecodeError:
                             continue
+                        if data.get("error"):
+                            raise RuntimeError(f"Ollama devolvió un error: {data['error']}")
                         piece = data.get("response", "")
                         if piece:
+                            if cancel_event is not None and cancel_event.is_set():
+                                break
                             chunks.append(piece)
                             if stream_cb:
                                 stream_cb(piece)
@@ -173,10 +459,23 @@ class OllamaEngine:
                             break
                 return "".join(chunks).strip()
 
-            resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=timeout)
+            resp = self._http_post(
+                f"{self.base_url}/api/generate",
+                json=payload,
+                timeout=req_timeout,
+            )
             if resp.status_code >= 400:
-                raise RuntimeError(f"Ollama devolvió estado HTTP {resp.status_code}.")
+                err_detail = ""
+                try:
+                    err_json = resp.json()
+                    if isinstance(err_json, dict) and err_json.get("error"):
+                        err_detail = f": {err_json['error']}"
+                except Exception:
+                    pass
+                raise RuntimeError(f"Ollama devolvió estado HTTP {resp.status_code}{err_detail}.")
             data = resp.json()
+            if isinstance(data, dict) and data.get("error"):
+                raise RuntimeError(f"Ollama devolvió un error: {data['error']}")
             return data.get("response", "").strip()
         except requests.exceptions.ConnectionError as e:
             raise RuntimeError("Ollama no responde. Verifica que el servicio esté iniciado (ollama serve).") from e
@@ -202,6 +501,7 @@ class OllamaEngine:
         stream: bool = False,
         stream_cb: Optional[Callable[[str], None]] = None,
         options: Optional[Dict[str, Any]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Tuple[str, str]:
         modelo_resuelto = self.resolve_model(model)
         opts = options or {}
@@ -212,21 +512,24 @@ class OllamaEngine:
         respuesta = self._generate(
             prompt,
             model=modelo_resuelto,
-            temperature=opts.get("temperature", temperature),
-            num_predict=opts.get("num_predict", num_predict),
-            num_ctx=opts.get("num_ctx", num_ctx),
-            top_p=opts.get("top_p", top_p),
-            top_k=opts.get("top_k", top_k),
-            repeat_penalty=opts.get("repeat_penalty", repeat_penalty),
+            temperature=opts.get("temperature") if opts.get("temperature") is not None else temperature,
+            num_predict=opts.get("num_predict") if opts.get("num_predict") is not None else num_predict,
+            num_ctx=opts.get("num_ctx") if opts.get("num_ctx") is not None else num_ctx,
+            top_p=opts.get("top_p") if opts.get("top_p") is not None else top_p,
+            top_k=opts.get("top_k") if opts.get("top_k") is not None else top_k,
+            repeat_penalty=opts.get("repeat_penalty") if opts.get("repeat_penalty") is not None else repeat_penalty,
             system_prompt=eff_system,
             format=format,
             stream=stream,
             stream_cb=stream_cb,
+            cancel_event=cancel_event,
         )
         return respuesta, modelo_resuelto
 
     @staticmethod
     def _extract_json_text(raw: str) -> str:
+        if native_bridge is not None:
+            return native_bridge.extract_json(raw)
         text = raw.strip()
         # Strip markdown fences if present
         fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
@@ -245,27 +548,41 @@ class OllamaEngine:
         num_ctx: int = 8192,
         max_retries: int = 2,
         options: Optional[Dict[str, Any]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Tuple[Any, str]:
         """Genera JSON estructurado usando format='json' con validación Pydantic y reintentos de reparación."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelledError("Generación cancelada por el usuario.")
+
         modelo_resuelto = self.resolve_model(model)
         opts = dict(options or {})
         eff_system = system_prompt or "Devuelve únicamente JSON válido que cumpla exactamente con el esquema solicitado."
         current_prompt = prompt
         last_error: Optional[Exception] = None
+        eff_temp = opts.get("temperature") if opts.get("temperature") is not None else temperature
+        eff_num_predict = opts.get("num_predict") if opts.get("num_predict") is not None else num_predict
+        eff_num_ctx = opts.get("num_ctx") if opts.get("num_ctx") is not None else num_ctx
+        eff_format: Any = schema_model.model_json_schema() if schema_model is not None else "json"
 
         for attempt in range(max_retries + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Generación cancelada por el usuario.")
             raw = self._generate(
                 current_prompt,
                 model=modelo_resuelto,
-                temperature=opts.get("temperature", temperature) if attempt == 0 else 0.1,
-                num_predict=opts.get("num_predict", num_predict),
-                num_ctx=opts.get("num_ctx", num_ctx),
+                temperature=eff_temp if attempt == 0 else 0.1,
+                num_predict=eff_num_predict,
+                num_ctx=eff_num_ctx,
                 top_p=opts.get("top_p"),
                 top_k=opts.get("top_k"),
                 repeat_penalty=opts.get("repeat_penalty"),
                 system_prompt=eff_system,
-                format="json",
+                format=eff_format,
+                stream=True,
+                cancel_event=cancel_event,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelledError("Generación cancelada por el usuario.")
             cleaned = self._extract_json_text(raw)
             try:
                 parsed = json.loads(cleaned)

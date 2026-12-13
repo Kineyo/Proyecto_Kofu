@@ -4,9 +4,15 @@ FileProcessor para Kofu v1.5
 Basado en el motor de ingesta de Document-Offline.
 Extracción 100% offline, validación estricta de Magic Numbers y soporte multiplataforma.
 """
+import logging
+import os
 from pathlib import Path
+import threading
 from typing import Any, Dict, List, Optional
 import zipfile
+
+logger = logging.getLogger(__name__)
+DEFAULT_MAX_OCR_PAGES = 50
 
 MAGIC_NUMBERS = {
     ".pdf": [b"%PDF"],
@@ -46,9 +52,19 @@ class FileExtractionError(RuntimeError):
 
 class FileProcessor:
     SUPPORTED_EXTENSIONS = SUPPORTED_EXTENSIONS
+    _rapidocr_lock = threading.Lock()
+    _rapidocr_instance: Optional[Any] = None
 
     def __init__(self, vision_model: Optional[str] = None):
         self.vision_model = vision_model or "local_ingester"
+
+    @classmethod
+    def _get_rapidocr(cls) -> Any:
+        with cls._rapidocr_lock:
+            if cls._rapidocr_instance is None:
+                from rapidocr_onnxruntime import RapidOCR
+                cls._rapidocr_instance = RapidOCR()
+            return cls._rapidocr_instance
 
     @property
     def available(self) -> bool:
@@ -88,11 +104,10 @@ class FileProcessor:
 
         return False
 
-    @staticmethod
-    def _ocr_image_bytes(image_bytes: bytes) -> str:
+    @classmethod
+    def _ocr_image_bytes(cls, image_bytes: bytes) -> str:
         try:
-            from rapidocr_onnxruntime import RapidOCR
-            ocr = RapidOCR()
+            ocr = cls._get_rapidocr()
             result, _ = ocr(image_bytes)
             if result:
                 return "\n".join(line[1] for line in result if len(line) > 1)
@@ -114,12 +129,15 @@ class FileProcessor:
     @classmethod
     def extract_text_from_pdf(cls, file_path: str) -> str:
         text_parts: List[str] = []
-        fitz_available = False
+        fitz_err: Optional[Exception] = None
+        try:
+            max_ocr_pages = max(1, int(os.getenv("KOFU_MAX_OCR_PAGES", str(DEFAULT_MAX_OCR_PAGES))))
+        except ValueError:
+            max_ocr_pages = DEFAULT_MAX_OCR_PAGES
 
         # 1. Intentar PyMuPDF (fitz) si está instalado
         try:
             import fitz
-            fitz_available = True
             with fitz.open(file_path) as doc:
                 for page in doc:
                     page_text = page.get_text() or ""
@@ -128,9 +146,16 @@ class FileProcessor:
                 if text_parts:
                     return "\n\n".join(text_parts)
 
-                # PDF escaneado / sin capa de texto: intentar OCR por página
+                # PDF escaneado / sin capa de texto: intentar OCR por página (con límite configurable)
                 ocr_pages: List[str] = []
                 for idx, page in enumerate(doc):
+                    if idx >= max_ocr_pages:
+                        logger.warning(
+                            "OCR de PDF '%s' limitado a %d páginas (KOFU_MAX_OCR_PAGES).",
+                            file_path,
+                            max_ocr_pages,
+                        )
+                        break
                     pix = page.get_pixmap(dpi=150)
                     ocr_text = cls._ocr_image_bytes(pix.tobytes("png"))
                     if ocr_text.strip():
@@ -140,10 +165,8 @@ class FileProcessor:
         except ImportError:
             pass
         except Exception as e:
-            if not fitz_available:
-                pass
-            else:
-                raise FileExtractionError(f"Error al extraer PDF con PyMuPDF: {e}") from e
+            fitz_err = e
+            logger.warning("PyMuPDF falló al procesar '%s'; intentando fallback con pypdf: %s", file_path, e)
 
         # 2. Fallback a pypdf
         try:
@@ -155,6 +178,10 @@ class FileProcessor:
                     text_parts.append(t.strip())
             return "\n\n".join(text_parts)
         except Exception as e:
+            if fitz_err is not None:
+                raise FileExtractionError(
+                    f"Error al extraer PDF con PyMuPDF ({fitz_err}) y pypdf ({e})."
+                ) from e
             raise FileExtractionError(f"Error al extraer PDF: {e}") from e
 
     @staticmethod
@@ -239,17 +266,20 @@ class FileProcessor:
     def extract_text_from_excel(file_path: str) -> str:
         try:
             import openpyxl
-            wb = openpyxl.load_workbook(file_path, data_only=True)
-            lines: List[str] = []
-            for sheetname in wb.sheetnames:
-                ws = wb[sheetname]
-                lines.append(f"--- Hoja: {sheetname} ---")
-                for row in ws.iter_rows(values_only=True):
-                    row_vals = [str(cell) for cell in row if cell is not None]
-                    if row_vals:
-                        lines.append(" | ".join(row_vals))
-            return "\n".join(lines)
-        except Exception:
+            wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+            try:
+                lines: List[str] = []
+                for sheetname in wb.sheetnames:
+                    ws = wb[sheetname]
+                    lines.append(f"--- Hoja: {sheetname} ---")
+                    for row in ws.iter_rows(values_only=True):
+                        row_vals = [str(cell) for cell in row if cell is not None]
+                        if row_vals:
+                            lines.append(" | ".join(row_vals))
+                return "\n".join(lines)
+            finally:
+                wb.close()
+        except Exception as openpyxl_exc:
             try:
                 import pandas as pd
                 excel_data = pd.read_excel(file_path, sheet_name=None)
@@ -257,14 +287,22 @@ class FileProcessor:
                 for sheet, df in excel_data.items():
                     lines.append(f"--- Hoja: {sheet} ---\n" + df.to_string())
                 return "\n\n".join(lines)
+            except ImportError as e:
+                if Path(file_path).suffix.lower() == ".xls":
+                    raise FileExtractionError(
+                        "No se pudo leer el archivo .xls porque 'pandas' y 'xlrd' no están instalados. "
+                        "Instala pandas y xlrd o convierte el archivo a .xlsx o .csv."
+                    ) from e
+                raise FileExtractionError(
+                    f"Error al extraer Excel ({openpyxl_exc}). Instala 'pandas'/'xlrd' para .xls o convierte a .xlsx/.csv."
+                ) from e
             except Exception as e:
                 raise FileExtractionError(f"Error al extraer Excel: {e}") from e
 
-    @staticmethod
-    def extract_text_from_image(file_path: str) -> str:
+    @classmethod
+    def extract_text_from_image(cls, file_path: str) -> str:
         try:
-            from rapidocr_onnxruntime import RapidOCR
-            ocr = RapidOCR()
+            ocr = cls._get_rapidocr()
             result, _ = ocr(file_path)
             if result:
                 return "\n".join(line[1] for line in result if len(line) > 1)

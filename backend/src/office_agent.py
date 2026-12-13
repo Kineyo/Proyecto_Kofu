@@ -4,16 +4,25 @@ OfficeAgent para Kofu v1.5
 Generación nativa y offline de documentos Word (.docx) y presentaciones PowerPoint (.pptx).
 No requiere Microsoft Office ni LibreOffice instalado.
 """
+from collections import OrderedDict
 import io
+import logging
 import os
 import re
 import shutil
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import zipfile
 
 from paths import BASE_DIR, ARCHIVOS_DIR, OUTPUT_DIR, TEMPLATES_DIR
+
+logger = logging.getLogger(__name__)
+
+MAX_TEMPLATE_ZIP_ENTRIES = 1000
+MAX_TEMPLATE_DECOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_TEMPLATE_CACHE_ENTRIES = 16
 
 
 def _ensure_dirs():
@@ -33,15 +42,18 @@ def _save_backup(src_path: str) -> str:
             candidate = ARCHIVOS_DIR / f"{src.stem}_{stamp}_{counter}{src.suffix}"
             counter += 1
         dest = candidate
+    if dest.exists() and dest.resolve() == src.resolve():
+        return str(dest.resolve())
     shutil.copy2(src_path, dest)
     return str(dest.resolve())
 
 
 class OfficeAgent:
     PPT_THEMES = {
-        "professional": {"background": (245, 248, 252), "accent": (0, 102, 204), "text": (30, 30, 30)},
-        "modern": {"background": (20, 24, 33), "accent": (0, 230, 180), "text": (240, 240, 245)},
-        "vibrant": {"background": (255, 252, 245), "accent": (235, 87, 51), "text": (35, 35, 40)},
+        "professional": {"background": (245, 248, 252), "accent": (0, 102, 204), "text": (30, 30, 30), "muted": (100, 116, 139)},
+        "modern": {"background": (20, 24, 33), "accent": (0, 230, 180), "text": (240, 240, 245), "muted": (148, 163, 184)},
+        "vibrant": {"background": (255, 252, 245), "accent": (235, 87, 51), "text": (35, 35, 40), "muted": (120, 113, 108)},
+        "executive": {"background": (15, 23, 42), "accent": (212, 175, 55), "text": (241, 245, 249), "muted": (148, 163, 184)},
     }
     DOC_STYLES = {
         "professional": {
@@ -55,6 +67,12 @@ class OfficeAgent:
             "body_font": "Segoe UI",
             "heading_color": (0, 180, 140),
             "body_color": (40, 40, 40),
+        },
+        "executive": {
+            "heading_font": "Georgia",
+            "body_font": "Calibri",
+            "heading_color": (15, 23, 42),
+            "body_color": (30, 41, 59),
         },
     }
 
@@ -122,6 +140,8 @@ class OfficeAgent:
 
     def __init__(self):
         self._win32_available = False
+        self._template_cache_lock = threading.Lock()
+        self._template_cache: OrderedDict[Tuple[str, int], bytes] = OrderedDict()
 
     @staticmethod
     def _is_safe_zip_member(name: str) -> bool:
@@ -136,26 +156,76 @@ class OfficeAgent:
         if not os.path.exists(abs_path):
             return None
 
+        try:
+            mtime_ns = os.stat(abs_path).st_mtime_ns
+        except OSError:
+            return None
+
+        cache_key = (abs_path, mtime_ns)
+        with self._template_cache_lock:
+            cached_bytes = self._template_cache.get(cache_key)
+            if cached_bytes is not None:
+                self._template_cache.move_to_end(cache_key)
+                return io.BytesIO(cached_bytes)
+
         ext = ext_from.lower()
         replacements = self._CONTENT_TYPE_REPLACEMENTS.get(ext, ())
         out_stream = io.BytesIO()
 
         try:
             with zipfile.ZipFile(abs_path, "r") as zip_in:
+                infos = zip_in.infolist()
+                if len(infos) > MAX_TEMPLATE_ZIP_ENTRIES:
+                    logger.warning(
+                        "Plantilla rechazada por exceder el máximo de entradas ZIP (%d > %d): %s",
+                        len(infos),
+                        MAX_TEMPLATE_ZIP_ENTRIES,
+                        abs_path,
+                    )
+                    return None
+
+                total_decompressed = 0
                 with zipfile.ZipFile(out_stream, "w", zipfile.ZIP_DEFLATED) as zip_out:
-                    for info in zip_in.infolist():
+                    for info in infos:
                         if not self._is_safe_zip_member(info.filename):
                             continue
-                        data = zip_in.read(info.filename)
+                        if info.file_size > MAX_TEMPLATE_DECOMPRESSED_BYTES:
+                            logger.warning("Entrada ZIP excede el límite descomprimido: %s", info.filename)
+                            return None
+
+                        buf = bytearray()
+                        with zip_in.open(info, "r") as member_stream:
+                            while True:
+                                chunk = member_stream.read(65536)
+                                if not chunk:
+                                    break
+                                total_decompressed += len(chunk)
+                                if total_decompressed > MAX_TEMPLATE_DECOMPRESSED_BYTES:
+                                    logger.warning(
+                                        "Plantilla excede límite de descompresión (%d bytes): %s",
+                                        MAX_TEMPLATE_DECOMPRESSED_BYTES,
+                                        abs_path,
+                                    )
+                                    return None
+                                buf.extend(chunk)
+
+                        data = bytes(buf)
                         if info.filename == "[Content_Types].xml" and replacements:
                             content = data.decode("utf-8", errors="replace")
                             for old_ct, new_ct in replacements:
                                 content = content.replace(old_ct, new_ct)
                             data = content.encode("utf-8")
                         zip_out.writestr(info.filename, data)
-            out_stream.seek(0)
-            return out_stream
-        except Exception:
+
+            raw_bytes = out_stream.getvalue()
+            with self._template_cache_lock:
+                self._template_cache[cache_key] = raw_bytes
+                self._template_cache.move_to_end(cache_key)
+                while len(self._template_cache) > MAX_TEMPLATE_CACHE_ENTRIES:
+                    self._template_cache.popitem(last=False)
+            return io.BytesIO(raw_bytes)
+        except Exception as exc:
+            logger.warning("No se pudo convertir plantilla '%s': %s", abs_path, exc)
             return None
 
     def get_template_schema(self, template_name: str) -> Optional[Dict]:
@@ -258,6 +328,33 @@ class OfficeAgent:
                 if text_rgb is not None:
                     run.font.color.rgb = RGBColor(*text_rgb)
 
+    @staticmethod
+    def _resolve_slide_layout(slide_data: Dict[str, Any]) -> int:
+        raw = slide_data.get("layout")
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                pass
+        return 0 if slide_data.get("type") == "title" else 1
+
+    @staticmethod
+    def _resolve_slide_body(slide_data: Dict[str, Any]) -> str:
+        raw_body = slide_data.get("text")
+        if raw_body is None or raw_body == "":
+            raw_body = slide_data.get("content")
+        if raw_body is None or raw_body == "":
+            bullets = slide_data.get("bullets")
+            if isinstance(bullets, (list, tuple)):
+                raw_body = "\n".join(f"- {str(b).strip()}" for b in bullets if str(b).strip())
+            elif bullets is not None:
+                raw_body = str(bullets)
+        if raw_body is None:
+            return ""
+        if isinstance(raw_body, (list, tuple)):
+            return "\n".join(f"- {str(b).strip()}" for b in raw_body if str(b).strip())
+        return str(raw_body)
+
     def create_powerpoint(
         self,
         output_path: str,
@@ -269,7 +366,8 @@ class OfficeAgent:
         from pptx import Presentation
         from pptx.util import Inches, Pt
         from pptx.dml.color import RGBColor
-        from pptx.enum.shapes import PP_PLACEHOLDER
+        from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
+        from pptx.enum.text import PP_ALIGN
 
         _ensure_dirs()
         has_template = False
@@ -285,23 +383,30 @@ class OfficeAgent:
                 presentation = Presentation(source)
                 self._clear_pptx_slides(presentation)
                 has_template = True
-            except Exception:
+            except Exception as exc:
+                logger.warning("No se pudo abrir plantilla PowerPoint '%s'; usando presentación por defecto: %s", template_path, exc)
                 presentation = Presentation()
                 has_template = False
         else:
             presentation = Presentation()
+
+        if not has_template:
+            presentation.slide_width = Inches(13.333)
+            presentation.slide_height = Inches(7.5)
 
         colors = self.PPT_THEMES.get(theme, self.PPT_THEMES["professional"])
 
         # Expandir diapositivas con desbordamiento de texto
         expanded_slides: List[Dict[str, Any]] = []
         for s in slides_data:
-            body_text = s.get("text", "") or ""
+            layout_idx = self._resolve_slide_layout(s)
+            body_text = self._resolve_slide_body(s)
             title = s.get("title", "") or ""
-            if body_text and int(s.get("layout", 1)) != 0:
+            if body_text and layout_idx != 0:
                 chunks = self._split_slide_text(title, body_text)
                 for idx, (chunk_title, chunk_body) in enumerate(chunks):
                     item = dict(s)
+                    item["layout"] = layout_idx
                     item["title"] = chunk_title
                     item["text"] = chunk_body
                     if idx > 0:
@@ -309,22 +414,35 @@ class OfficeAgent:
                         item.pop("notes", None)
                     expanded_slides.append(item)
             else:
-                expanded_slides.append(s)
+                item = dict(s)
+                item["layout"] = layout_idx
+                item["text"] = body_text
+                expanded_slides.append(item)
 
-        for slide_data in expanded_slides:
+        for slide_idx, slide_data in enumerate(expanded_slides):
             max_layout = len(presentation.slide_layouts) - 1
             if max_layout < 0:
                 continue
-            raw_layout = int(slide_data.get("layout", 1))
+            raw_layout = self._resolve_slide_layout(slide_data)
             layout = presentation.slide_layouts[max(0, min(raw_layout, max_layout))]
             slide = presentation.slides.add_slide(layout)
 
             # Solo aplicar fondo sólido del tema si no hay plantilla (o si se fuerza explícitamente)
-            if (not has_template and slide_data.get("background")) or slide_data.get("force_theme"):
+            if not has_template or slide_data.get("force_theme"):
                 try:
                     fill = slide.background.fill
                     fill.solid()
                     fill.fore_color.rgb = RGBColor(*colors["background"])
+                except Exception:
+                    pass
+
+            if not has_template:
+                try:
+                    sw = presentation.slide_width or Inches(13.333)
+                    bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, sw, Inches(0.12))
+                    bar.fill.solid()
+                    bar.fill.fore_color.rgb = RGBColor(*colors["accent"])
+                    bar.line.fill.background()
                 except Exception:
                     pass
 
@@ -343,9 +461,16 @@ class OfficeAgent:
                     except Exception:
                         pass
 
-            # 2. Subtítulo por tipo de placeholder
+            # 2. Subtítulo por tipo de placeholder (con fallback en layout == 0)
             subtitle_text = slide_data.get("subtitle", "")
             subtitle_shape = None
+            non_body_ph_types = {
+                PP_PLACEHOLDER.DATE,
+                PP_PLACEHOLDER.FOOTER,
+                PP_PLACEHOLDER.SLIDE_NUMBER,
+                PP_PLACEHOLDER.TITLE,
+                PP_PLACEHOLDER.CENTER_TITLE,
+            }
             if subtitle_text:
                 for ph in slide.placeholders:
                     if ph == title_shape:
@@ -353,11 +478,27 @@ class OfficeAgent:
                     if ph.placeholder_format.type == PP_PLACEHOLDER.SUBTITLE:
                         subtitle_shape = ph
                         break
+                if subtitle_shape is None and raw_layout == 0:
+                    for ph in slide.placeholders:
+                        if ph == title_shape or not hasattr(ph, "text_frame"):
+                            continue
+                        if ph.placeholder_format.type not in non_body_ph_types:
+                            subtitle_shape = ph
+                            break
                 if subtitle_shape is not None and hasattr(subtitle_shape, "text_frame"):
-                    subtitle_shape.text = subtitle_text
+                    subtitle_shape.text = str(subtitle_text)
+                    if not has_template and raw_layout == 0:
+                        try:
+                            sub_rgb = colors.get("muted", colors["text"])
+                            for p in subtitle_shape.text_frame.paragraphs:
+                                for run in p.runs:
+                                    run.font.size = Pt(20)
+                                    run.font.color.rgb = RGBColor(*sub_rgb)
+                        except Exception:
+                            pass
 
             # 3. Cuerpo por tipo de placeholder (ignorando DATE, FOOTER, SLIDE_NUMBER)
-            body_text = slide_data.get("text", "")
+            body_text = self._resolve_slide_body(slide_data)
             if body_text:
                 body_shape = None
                 preferred_types = {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}
@@ -405,6 +546,27 @@ class OfficeAgent:
             if notes_text:
                 try:
                     slide.notes_slide.notes_text_frame.text = str(notes_text)
+                except Exception:
+                    pass
+
+            if not has_template and slide_idx > 0:
+                try:
+                    sw = presentation.slide_width or Inches(13.333)
+                    sh = presentation.slide_height or Inches(7.5)
+                    footer_box = slide.shapes.add_textbox(
+                        Inches(0.6),
+                        sh - Inches(0.45),
+                        sw - Inches(1.2),
+                        Inches(0.32),
+                    )
+                    tf = footer_box.text_frame
+                    tf.word_wrap = False
+                    p = tf.paragraphs[0]
+                    p.alignment = PP_ALIGN.RIGHT
+                    run = p.add_run()
+                    run.text = f"Kofu AI  |  {slide_idx + 1} / {len(expanded_slides)}"
+                    run.font.size = Pt(10)
+                    run.font.color.rgb = RGBColor(*colors.get("muted", colors["text"]))
                 except Exception:
                     pass
 
@@ -664,6 +826,8 @@ class OfficeAgent:
         save_backup: bool = True,
     ) -> Dict[str, Any]:
         from docx import Document
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
         from docx.shared import Inches, Pt, RGBColor
         from docx.enum.text import WD_ALIGN_PARAGRAPH
 
@@ -681,13 +845,40 @@ class OfficeAgent:
                 document = Document(source)
                 self._clear_docx_body(document)
                 has_template = True
-            except Exception:
+            except Exception as exc:
+                logger.warning("No se pudo abrir plantilla Word '%s'; usando documento por defecto: %s", template_path, exc)
                 document = Document()
                 has_template = False
         else:
             document = Document()
 
         doc_style = self.DOC_STYLES.get(style, self.DOC_STYLES["professional"])
+
+        if not has_template:
+            for section in document.sections:
+                section.top_margin = Inches(0.9)
+                section.bottom_margin = Inches(0.9)
+                section.left_margin = Inches(0.9)
+                section.right_margin = Inches(0.9)
+            try:
+                normal_style = document.styles["Normal"]
+                normal_style.font.name = doc_style["body_font"]
+                normal_style.font.size = Pt(11)
+                normal_style.paragraph_format.line_spacing = 1.15
+                normal_style.paragraph_format.space_after = Pt(6)
+            except Exception:
+                pass
+            try:
+                for section in document.sections:
+                    footer = section.footer
+                    fp = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+                    fp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                    frun = fp.add_run("Generado con Kofu AI")
+                    frun.font.name = doc_style["body_font"]
+                    frun.font.size = Pt(9)
+                    frun.font.color.rgb = RGBColor(148, 163, 184)
+            except Exception:
+                pass
 
         for content in content_data:
             ctype = content.get("type", "paragraph")
@@ -703,6 +894,22 @@ class OfficeAgent:
                     for run in heading.runs:
                         run.font.name = doc_style["heading_font"]
                         run.font.color.rgb = RGBColor(*doc_style["heading_color"])
+                    try:
+                        pPr = heading._p.get_or_add_pPr()
+                        existing_bdr = pPr.find(qn("w:pBdr"))
+                        if existing_bdr is not None:
+                            pPr.remove(existing_bdr)
+                        pBdr = OxmlElement("w:pBdr")
+                        bottom = OxmlElement("w:bottom")
+                        hex_color = "{:02X}{:02X}{:02X}".format(*doc_style["heading_color"])
+                        bottom.set(qn("w:val"), "single")
+                        bottom.set(qn("w:sz"), "12")
+                        bottom.set(qn("w:space"), "4")
+                        bottom.set(qn("w:color"), hex_color)
+                        pBdr.append(bottom)
+                        pPr.append(pBdr)
+                    except Exception:
+                        pass
 
             elif ctype == "document_subtitle":
                 clean_sub = text.replace("**", "").replace("*", "").replace("#", "").strip()

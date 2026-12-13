@@ -1,0 +1,284 @@
+name: Build Executables (PyInstaller + C++ Launcher + llama.cpp)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            variant: cpu
+            artifact_name: kofu-linux-x64-cpu
+            llama_suffix: bin-ubuntu-x64.tar.gz
+          - os: ubuntu-latest
+            variant: gpu
+            artifact_name: kofu-linux-x64-gpu
+            llama_suffix: bin-ubuntu-vulkan-x64.tar.gz
+          - os: windows-latest
+            variant: cpu
+            artifact_name: kofu-windows-x64-cpu
+            llama_suffix: bin-win-cpu-x64.zip
+          - os: windows-latest
+            variant: gpu
+            artifact_name: kofu-windows-x64-gpu
+            llama_suffix: bin-win-vulkan-x64.zip
+          - os: macos-latest
+            variant: cpu
+            artifact_name: kofu-macos-arm64-cpu
+            llama_suffix: bin-macos-arm64.tar.gz
+          - os: macos-latest
+            variant: gpu
+            artifact_name: kofu-macos-arm64-gpu
+            llama_suffix: bin-macos-arm64.tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Compile native C++ acceleration library (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          g++ -std=c++17 -O3 -Wall -Wextra -shared -fPIC native/kofu_native.cpp -o native/libkofu_native.so
+
+      - name: Compile native C++ acceleration library (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          g++ -std=c++17 -O3 -Wall -Wextra -shared -fPIC native/kofu_native.cpp -o native/libkofu_native.dylib
+
+      - name: Compile native C++ acceleration library (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          g++ -std=c++17 -O3 -Wall -Wextra -shared -static-libgcc -static-libstdc++ native/kofu_native.cpp -o native/kofu_native.dll
+
+      - name: Build Kofu with PyInstaller
+        run: |
+          pyinstaller --noconfirm kofu.spec
+
+      - name: Compile C++ Launcher (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra launcher.cpp -o dist/kofu/kofu-launcher
+
+      - name: Compile C++ Launcher (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -static-libgcc -static-libstdc++ launcher.cpp -o dist/kofu/kofu-launcher.exe
+
+      - name: Fetch llama-server binary and shared libs from ggml-org/llama.cpp
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LLAMA_SUFFIX: ${{ matrix.llama_suffix }}
+        run: |
+          python - << 'EOF'
+          import fnmatch
+          import json
+          import os
+          import shutil
+          import stat
+          import tarfile
+          import tempfile
+          import urllib.request
+          import zipfile
+          from pathlib import Path
+
+          suffix = os.environ["LLAMA_SUFFIX"]
+          token = os.environ.get("GITHUB_TOKEN", "")
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "kofu-release-builder",
+          }
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          req = urllib.request.Request(
+              "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15",
+              headers=headers,
+          )
+          with urllib.request.urlopen(req, timeout=60) as resp:
+              releases = json.loads(resp.read().decode("utf-8"))
+
+          selected_release = None
+          selected_asset = None
+          for rel in releases:
+              if rel.get("draft"):
+                  continue
+              for asset in rel.get("assets", []):
+                  name = asset.get("name", "")
+                  if name.startswith("llama-") and name.endswith(suffix):
+                      selected_release = rel
+                      selected_asset = asset
+                      break
+              if selected_asset:
+                  break
+
+          if not selected_asset:
+              raise RuntimeError(f"No ggml-org/llama.cpp asset found ending with '{suffix}'")
+
+          print(f"Downloading {selected_asset['name']} (tag {selected_release.get('tag_name')})...")
+          bin_dir = Path("dist/kofu/bin")
+          bin_dir.mkdir(parents=True, exist_ok=True)
+
+          def is_wanted_file(filename: str) -> bool:
+              if filename in ("llama-server", "llama-server.exe"):
+                  return True
+              if ".so" in filename and (filename.endswith(".so") or ".so." in filename):
+                  return True
+              return any(
+                  fnmatch.fnmatch(filename, pat)
+                  for pat in ("*.dll", "*.dylib", "*.metal", "*.metallib")
+              )
+
+          with tempfile.TemporaryDirectory() as tmpdir:
+              archive_path = Path(tmpdir) / selected_asset["name"]
+              dl_req = urllib.request.Request(
+                  selected_asset["browser_download_url"],
+                  headers={"User-Agent": "kofu-release-builder"},
+              )
+              with urllib.request.urlopen(dl_req, timeout=300) as dl_resp, open(archive_path, "wb") as out_f:
+                  shutil.copyfileobj(dl_resp, out_f)
+
+              extracted = []
+              if archive_path.name.endswith(".zip"):
+                  with zipfile.ZipFile(archive_path) as zf:
+                      for info in zf.infolist():
+                          if info.is_dir():
+                              continue
+                          base = Path(info.filename).name
+                          if is_wanted_file(base):
+                              dest = bin_dir / base
+                              with zf.open(info) as src, open(dest, "wb") as dst:
+                                  shutil.copyfileobj(src, dst)
+                              extracted.append(base)
+              else:
+                  with tarfile.open(archive_path, "r:*") as tf:
+                      members = tf.getmembers()
+                      symlinks = []
+                      for m in members:
+                          base = Path(m.name).name
+                          if not is_wanted_file(base):
+                              continue
+                          dest = bin_dir / base
+                          if m.issym():
+                              symlinks.append((base, Path(m.linkname).name))
+                          elif m.isfile():
+                              src = tf.extractfile(m)
+                              if src is not None:
+                                  with src, open(dest, "wb") as dst:
+                                      shutil.copyfileobj(src, dst)
+                                  if os.name != "nt":
+                                      os.chmod(dest, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+                                  extracted.append(base)
+                      for link_name, target_name in symlinks:
+                          dest = bin_dir / link_name
+                          if dest.exists() or dest.is_symlink():
+                              dest.unlink()
+                          if os.name != "nt":
+                              os.symlink(target_name, dest)
+                              extracted.append(f"{link_name}->{target_name}")
+
+              if not any(f in ("llama-server", "llama-server.exe") for f in extracted):
+                  raise RuntimeError(f"llama-server binary not found inside {selected_asset['name']}")
+
+              print(f"Extracted {len(extracted)} items into {bin_dir}: {', '.join(sorted(extracted))}")
+          EOF
+
+      - name: Prepare portable runtime directories & metadata
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact_name }}
+          TARGET_OS: ${{ matrix.os }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          python - << 'EOF'
+          import os
+          from pathlib import Path
+
+          dist_dir = Path("dist/kofu")
+          models_dir = dist_dir / "models"
+          output_dir = dist_dir / "output"
+          archivos_dir = dist_dir / "archivos"
+          models_dir.mkdir(parents=True, exist_ok=True)
+          output_dir.mkdir(parents=True, exist_ok=True)
+          archivos_dir.mkdir(parents=True, exist_ok=True)
+
+          (models_dir / "README.txt").write_text(
+              "Place one or more .gguf model files here for offline llama-server inference.\n"
+              "Kofu will automatically detect the first *.gguf file in this folder when\n"
+              "bundled bin/llama-server is present (or set KOFU_GGUF_MODEL in .env).\n",
+              encoding="utf-8",
+          )
+          (output_dir / ".gitkeep").write_text("", encoding="utf-8")
+          (archivos_dir / ".gitkeep").write_text("", encoding="utf-8")
+          (dist_dir / "VARIANT.txt").write_text(
+              f"artifact={os.environ['ARTIFACT_NAME']}\n"
+              f"os={os.environ['TARGET_OS']}\n"
+              f"variant={os.environ['VARIANT']}\n",
+              encoding="utf-8",
+          )
+          EOF
+
+      - name: Package into RAR (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y rar
+          cd dist/kofu
+          rar a -m5 -r ../../${{ matrix.artifact_name }}.rar .
+
+      - name: Package into RAR (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install rar
+          cd dist/kofu
+          rar a -m5 -r ../../${{ matrix.artifact_name }}.rar .
+
+      - name: Package into RAR (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install winrar -y
+          $rar = "C:\Program Files\WinRAR\Rar.exe"
+          Set-Location dist\kofu
+          & $rar a -m5 -r "..\..\${{ matrix.artifact_name }}.rar" .
+
+      - name: Upload RAR Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}.rar
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all RAR artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: "*.rar"
+          generate_release_notes: true

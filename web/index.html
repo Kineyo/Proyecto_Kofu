@@ -21,7 +21,7 @@
           </svg>
         </button>
         <div class="brand-badge">
-          <span class="sparkle-dot" aria-hidden="true"></span>
+          <img src="favicon.svg" alt="Kofu" class="brand-logo-img" width="22" height="22">
           <span class="brand-name">Kofu AI</span>
           <span class="brand-tag">v1.5</span>
         </div>
@@ -108,17 +108,31 @@
             <select id="engine-select" class="pill-select" title="Motor de inferencia" aria-label="Motor de inferencia">
               <option value="kofu">Kofu Local Engine</option>
               <option value="ollama">Ollama Direct API</option>
-              <option value="simulator">Simulador Offline</option>
             </select>
 
             <select id="model-select" class="pill-select model-pill" title="Modelo activo" aria-label="Modelo activo">
-              <optgroup label="Familia Qwen">
+              <optgroup label="Familia Qwen 2.5">
                 <option value="qwen2.5:7b">qwen2.5:7b (Recomendado)</option>
-                <option value="qwen2.5-coder:7b">qwen2.5-coder:7b (Código)</option>
-                <option value="qwen2.5:14b">qwen2.5:14b (Alta Calidad)</option>
                 <option value="qwen2.5:3b">qwen2.5:3b (Ligero)</option>
+                <option value="qwen2.5:latest">qwen2.5:latest (Estándar)</option>
+                <option value="qwen2.5:14b">qwen2.5:14b (Alta Calidad)</option>
+                <option value="qwen2.5:32b">qwen2.5:32b (Enterprise)</option>
+                <option value="qwen2.5:1.5b">qwen2.5:1.5b (Ultra Ligero)</option>
+                <option value="qwen2.5:0.5b">qwen2.5:0.5b (Mínimo Recursos)</option>
+                <option value="qwen2.5-coder:14b">qwen2.5-coder:14b (Código Pro)</option>
+                <option value="qwen2.5-coder:7b">qwen2.5-coder:7b (Código)</option>
+                <option value="qwen2.5-coder:3b">qwen2.5-coder:3b (Código Ligero)</option>
+                <option value="qwen2.5-coder:1.5b">qwen2.5-coder:1.5b (Código Mini)</option>
               </optgroup>
-              <optgroup label="Modelos Enfocados">
+              <optgroup label="Qwen 3 &amp; Razonamiento">
+                <option value="qwen3.5:4b">qwen3.5:4b (Multimodal Edge)</option>
+                <option value="qwen3:8b">qwen3:8b (Razonamiento)</option>
+                <option value="qwen3:4b">qwen3:4b (Compacto)</option>
+                <option value="qwen3:1.7b">qwen3:1.7b (Ultra Ligero)</option>
+                <option value="deepseek-r1:7b">deepseek-r1:7b (Razonamiento CoT)</option>
+                <option value="deepseek-r1:8b">deepseek-r1:8b (Razonamiento Pro)</option>
+              </optgroup>
+              <optgroup label="Modelos Edge &amp; shebxyd">
                 <option value="hf.co/shebxyd/kofu-gemma4-edge">shebxyd/kofu-gemma4-edge (Kofu Gemma 4)</option>
                 <option value="hf.co/shebxyd/kofu-v2-edge">shebxyd/kofu-v2-edge (Kofu v2 Edge)</option>
                 <option value="hf.co/shebxyd/kofu-2b-edge">shebxyd/kofu-2b-edge (Kofu 2B Edge)</option>
@@ -126,13 +140,24 @@
                 <option value="hf.co/shebxyd/Kaze-4.7B-A530M-MIT">shebxyd/Kaze-4.7B-A530M-MIT (Kaze MoE)</option>
                 <option value="hf.co/shebxyd/Kaze-Phi4-MoE-MIT">shebxyd/Kaze-Phi4-MoE-MIT (Kaze Phi-4 MoE)</option>
                 <option value="hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF">shebxyd/Qwen3.5-2B-Pentest-Local-GGUF</option>
+                <option value="hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M">LiquidAI/LFM3-1.7B-GGUF (Q4_K_M Edge)</option>
+              </optgroup>
+              <optgroup label="Gemma 3 / Phi-4 / Llama / Mistral">
+                <option value="gemma3:4b">gemma3:4b (Gemma 3)</option>
+                <option value="gemma3:12b">gemma3:12b (Gemma 3 Pro)</option>
+                <option value="phi4-mini:latest">phi4-mini:latest (Phi-4 Mini)</option>
+                <option value="llama3.2:latest">llama3.2:latest (Meta Llama)</option>
+                <option value="llama3.2:3b">llama3.2:3b (Llama 3.2)</option>
+                <option value="llama3.1:8b">llama3.1:8b (Llama 3.1)</option>
+                <option value="mistral:latest">mistral:latest (Mistral 7B)</option>
+                <option value="mistral-nemo:latest">mistral-nemo:latest (Mistral NeMo 12B)</option>
               </optgroup>
             </select>
           </div>
         </div>
 
         <div class="nav-center-hubs">
-          <button class="hub-pill-btn qwen-hub-btn" id="btn-models-hub" title="Catálogo de Modelos Qwen y shebxyd" aria-label="Abrir catálogo de modelos">
+          <button class="hub-pill-btn qwen-hub-btn" id="btn-models-hub" title="Catálogo de Modelos, Razonamiento y Flujos del Hub" aria-label="Abrir catálogo de modelos">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <path d="M12 2a8 8 0 0 0-8 8c0 3.2 1.9 6 4.7 7.3.3.1.5.4.5.7v1.5c0 .6.4 1 1 1h3.6c.6 0 1-.4 1-1V18c0-.3.2-.6.5-.7C18.1 16 20 13.2 20 10a8 8 0 0 0-8-8z"/>
               <line x1="9" y1="22" x2="15" y2="22"/>
@@ -185,11 +210,11 @@
 
       <!-- VIEWPORT DE MENSAJES Y RESULTADOS -->
       <section class="chat-viewport" id="chat-viewport">
-        <!-- PANTALLA DE BIENVENIDA ESTILO GEMINI -->
+        <!-- PANTALLA DE BIENVENIDA -->
         <div class="welcome-screen" id="welcome-screen">
           <div class="welcome-header">
             <h1 class="gradient-greeting">Hola, ¿qué construimos hoy?</h1>
-            <p class="welcome-subtitle">Kofu AI Neural Office v1.5 — Generación nativa de documentos Word (.docx) y presentaciones (.pptx) con IA 100% local, offline y privada.</p>
+            <p class="welcome-subtitle">Kofu AI Neural Office v1.5 — Generación nativa de documentos Word (.docx) y presentaciones (.pptx) en streaming local con Ollama, 100% offline y privada.</p>
           </div>
 
           <div class="suggestions-grid">
@@ -211,7 +236,7 @@
               <p class="card-desc">Redacción exhaustiva en formato Word listo para revisión y comités directivos.</p>
             </button>
 
-            <button class="suggestion-card" data-prompt="Explica cómo configurar y optimizar un modelo local de la familia Qwen 2.5 en Ollama para generación ofimática de máxima velocidad." data-type="">
+            <button class="suggestion-card" data-prompt="Explica cómo configurar y optimizar un modelo local de la familia Qwen 2.5 o Qwen 3 en Ollama para generación ofimática de máxima velocidad." data-type="">
               <div class="card-badge-top">💬 Chat Técnico</div>
               <div class="card-title">Optimización Qwen Local</div>
               <p class="card-desc">Ajuste de hiperparámetros (num_ctx, temperature) y rendimiento en CPU y GPU.</p>
@@ -286,7 +311,7 @@
     </main>
 
     <!-- PANEL DERECHO DE HIPERPARÁMETROS Y AJUSTES -->
-    <aside class="inspector-panel collapsed" id="inspector-panel">
+    <aside class="inspector-panel collapsed" id="inspector-panel" aria-hidden="true" inert>
       <div class="inspector-header">
         <h2>Ajustes de Inferencia</h2>
         <button class="icon-btn" id="btn-close-inspector" aria-label="Cerrar panel">
@@ -313,8 +338,8 @@
 
         <div class="control-group">
           <label for="input-endpoint">Endpoint Local Ollama (URL)</label>
-          <input type="text" id="input-endpoint" class="text-input" value="http://localhost:11434">
-          <small class="control-hint">Por defecto: http://localhost:11434</small>
+          <input type="text" id="input-endpoint" class="text-input" value="http://127.0.0.1:11434">
+          <small class="control-hint">Por defecto: http://127.0.0.1:11434</small>
         </div>
 
         <div class="control-group">
@@ -395,30 +420,46 @@
     </div>
   </div>
 
-  <!-- MODAL: CENTRO Y CATÁLOGO DE MODELOS QWEN 2.5 -->
+  <!-- MODAL: CENTRO Y CATÁLOGO DE MODELOS Y FLUJOS DEL HUB -->
   <div class="templates-modal-backdrop" id="modelsModalBackdrop" aria-hidden="true">
     <div class="templates-modal models-modal" id="modelsModal" role="dialog" aria-modal="true" aria-labelledby="modelsModalTitle">
       <div class="templates-modal-header">
         <div class="modal-title-group">
           <div class="modal-title-top">
-            <span class="modal-badge">FAMILIA QWEN 2.5 RECOMENDADA</span>
-            <span class="modal-badge-count">100% Offline &amp; Open-Weight</span>
+            <span class="modal-badge">CATÁLOGO EXPANDIDO &amp; HUB</span>
+            <span class="modal-badge-count" id="modelsCountBadge">33 Modelos y Recursos</span>
           </div>
-          <h3 id="modelsModalTitle">Catálogo de Modelos y Librerías</h3>
+          <h3 id="modelsModalTitle">Catálogo de Modelos, Razonamiento y Hub</h3>
           <p class="templates-modal-desc">
-            Kofu está optimizado para la familia <strong>Qwen 2.5</strong> y modelos enfocados de Hugging Face por su redacción en español, formato estructurado Markdown/OpenXML y bajo consumo de VRAM. Disponibles mediante Ollama, librerías oficiales o versiones GGUF con fine-tuning.
+            Modelos open-weight optimizados para redacción ofimática en español, programación, razonamiento Chain-of-Thought y ejecución edge 100% local con Ollama y Hugging Face.
           </p>
         </div>
         <button id="closeModelsModal" class="close-panel-btn" title="Cerrar" aria-label="Cerrar catálogo de modelos">&times;</button>
       </div>
 
+      <!-- Barra de búsqueda del Hub -->
+      <div class="models-hub-toolbar">
+        <div class="models-search-box">
+          <svg viewBox="0 0 24 24" width="16" height="16" class="search-icon" aria-hidden="true">
+            <path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+          </svg>
+          <input type="search" id="models-hub-search" class="models-search-input" placeholder="Buscar modelos, familias (Qwen 3, Gemma 3, DeepSeek-R1), comandos o flujos..." aria-label="Buscar en el catálogo de modelos" autocomplete="off">
+        </div>
+      </div>
+
       <!-- Navegación de pestañas -->
-      <div class="models-nav-tabs" role="tablist" aria-label="Fuentes de modelos">
+      <div class="models-nav-tabs" role="tablist" aria-label="Fuentes y categorías de modelos">
         <button class="model-nav-tab active" id="tab-btn-shebxyd" data-tab="tab-shebxyd" role="tab" aria-selected="true" aria-controls="tab-shebxyd">
           <span>Modelos Enfocados</span>
         </button>
         <button class="model-nav-tab" id="tab-btn-ollama" data-tab="tab-ollama" role="tab" aria-selected="false" aria-controls="tab-ollama">
           <span>Ollama (1-Clic Local)</span>
+        </button>
+        <button class="model-nav-tab" id="tab-btn-specialized" data-tab="tab-specialized" role="tab" aria-selected="false" aria-controls="tab-specialized">
+          <span>Razonamiento &amp; Compactos</span>
+        </button>
+        <button class="model-nav-tab" id="tab-btn-workflows" data-tab="tab-workflows" role="tab" aria-selected="false" aria-controls="tab-workflows">
+          <span>Flujos del Hub</span>
         </button>
         <button class="model-nav-tab" id="tab-btn-huggingface" data-tab="tab-huggingface" role="tab" aria-selected="false" aria-controls="tab-huggingface">
           <span>Hugging Face Oficial</span>
@@ -431,389 +472,32 @@
       <div class="templates-modal-body">
         <!-- Pestaña 0: Modelos propios de shebxyd en Hugging Face -->
         <div class="model-tab-pane active" id="tab-shebxyd" role="tabpanel" aria-labelledby="tab-btn-shebxyd">
-          <div class="models-cards-grid">
-            <div class="model-card featured">
-              <div class="model-card-badge">⭐ KOFU GEMMA 4 EDGE</div>
-              <div class="model-card-header">
-                <h4>shebxyd/kofu-gemma4-edge</h4>
-                <span class="model-size-tag">GGUF · Edge</span>
-              </div>
-              <p class="model-card-desc">Modelo basado en google/gemma-4-E4B-it cuantizado en GGUF para ejecución local en Kofu, programación, lógica y ciberseguridad (ES/EN).</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/shebxyd/kofu-gemma4-edge</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/kofu-gemma4-edge" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/kofu-gemma4-edge">Seleccionar en Kofu</button>
-                <a href="https://huggingface.co/shebxyd/kofu-gemma4-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">KOFU V2 EDGE</div>
-              <div class="model-card-header">
-                <h4>shebxyd/kofu-v2-edge</h4>
-                <span class="model-size-tag">Gemma 2 · 2B</span>
-              </div>
-              <p class="model-card-desc">Basado en google/gemma-2-2b-it en formatos GGUF y Transformers, optimizado para asistentes conversacionales on-device en español e inglés.</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/shebxyd/kofu-v2-edge</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/kofu-v2-edge" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/kofu-v2-edge">Seleccionar en Kofu</button>
-                <a href="https://huggingface.co/shebxyd/kofu-v2-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">KOFU 2B EDGE</div>
-              <div class="model-card-header">
-                <h4>shebxyd/kofu-2b-edge</h4>
-                <span class="model-size-tag">Gemma · 2B</span>
-              </div>
-              <p class="model-card-desc">Basado en google/gemma-2b-it (GGUF / SafeTensors / LiteRT) para ejecución local ligera en dispositivos con baja memoria RAM.</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/shebxyd/kofu-2b-edge</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/kofu-2b-edge" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/kofu-2b-edge">Seleccionar en Kofu</button>
-                <a href="https://huggingface.co/shebxyd/kofu-2b-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">AURA 1B EDGE</div>
-              <div class="model-card-header">
-                <h4>shebxyd/aura-1b-edge</h4>
-                <span class="model-size-tag">Gemma 3 · 1B Q4_K_M</span>
-              </div>
-              <p class="model-card-desc">Basado en google/gemma-3-1b-it con LoRA en español (educación, matemáticas, programación y conversación offline).</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/shebxyd/aura-1b-edge</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/aura-1b-edge" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/aura-1b-edge">Seleccionar en Kofu</button>
-                <a href="https://huggingface.co/shebxyd/aura-1b-edge" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">KAZE MOE · MIT</div>
-              <div class="model-card-header">
-                <h4>shebxyd/Kaze-4.7B-A530M-MIT</h4>
-                <span class="model-size-tag">Qwen2 MoE · MIT</span>
-              </div>
-              <p class="model-card-desc">Modelo Sparse MoE (4.7B totales / 530M activos) con licencia MIT, formato GGUF y SafeTensors optimizado para edge-ai.</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/shebxyd/Kaze-4.7B-A530M-MIT</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/Kaze-4.7B-A530M-MIT" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/Kaze-4.7B-A530M-MIT">Seleccionar en Kofu</button>
-                <a href="https://huggingface.co/shebxyd/Kaze-4.7B-A530M-MIT" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">KAZE PHI-4 MOE · MIT</div>
-              <div class="model-card-header">
-                <h4>shebxyd/Kaze-Phi4-MoE-MIT</h4>
-                <span class="model-size-tag">Phi-4 MoE · MIT</span>
-              </div>
-              <p class="model-card-desc">Modelo MoE basado en microsoft/Phi-4-mini-instruct con sparse-upcycling, UFS streaming y licencia MIT en formato GGUF.</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/shebxyd/Kaze-Phi4-MoE-MIT</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/Kaze-Phi4-MoE-MIT" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/Kaze-Phi4-MoE-MIT">Seleccionar en Kofu</button>
-                <a href="https://huggingface.co/shebxyd/Kaze-Phi4-MoE-MIT" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">PENTEST LOCAL GGUF</div>
-              <div class="model-card-header">
-                <h4>shebxyd/Qwen3.5-2B-Pentest-Local-GGUF</h4>
-                <span class="model-size-tag">Qwen 3.5 · 2B GGUF</span>
-              </div>
-              <p class="model-card-desc">Variante local cuantizada en GGUF orientada a pruebas de seguridad defensiva y análisis técnico offline.</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <button type="button" class="btn-use-model" data-model="hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF">Seleccionar en Kofu</button>
-                <a href="https://huggingface.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF" target="_blank" rel="noopener noreferrer" class="model-link-btn">Hugging Face ↗</a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">PERFIL EN HUGGING FACE</div>
-              <div class="model-card-header">
-                <h4>Perfil y Librerías de shebxyd</h4>
-                <span class="model-size-tag">Hugging Face Hub</span>
-              </div>
-              <p class="model-card-desc">Perfil completo en Hugging Face con modelos, librerías, tarjetas de modelo y actualizaciones.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/shebxyd" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
-                  Abrir huggingface.co/shebxyd ↗
-                </a>
-              </div>
-            </div>
-          </div>
+          <div class="models-cards-grid" id="grid-shebxyd"></div>
         </div>
 
         <!-- Pestaña 1: Ollama -->
         <div class="model-tab-pane" id="tab-ollama" role="tabpanel" aria-labelledby="tab-btn-ollama" hidden>
-          <div class="models-cards-grid">
-            <div class="model-card featured">
-              <div class="model-card-badge">⭐ RECOMENDADO PRINCIPAL</div>
-              <div class="model-card-header">
-                <h4>Qwen 2.5 (7B Instruct)</h4>
-                <span class="model-size-tag">~4.7 GB</span>
-              </div>
-              <p class="model-card-desc">El punto ideal entre velocidad y calidad. Excelente capacidad de redacción académica, formal y empresarial en español.</p>
-              <div class="model-code-box">
-                <code>ollama run qwen2.5:7b</code>
-                <button class="copy-cmd-btn" data-copy="ollama run qwen2.5:7b" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <a href="https://ollama.com/library/qwen2.5:7b" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Ver en Ollama Library ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge specialized">💻 CÓDIGO Y ESTRUCTURA</div>
-              <div class="model-card-header">
-                <h4>Qwen 2.5 Coder (7B)</h4>
-                <span class="model-size-tag">~4.7 GB</span>
-              </div>
-              <p class="model-card-desc">Especializado en generación técnica, estructuración XML/OpenXML, tablas complejas y análisis de datos.</p>
-              <div class="model-code-box">
-                <code>ollama run qwen2.5-coder:7b</code>
-                <button class="copy-cmd-btn" data-copy="ollama run qwen2.5-coder:7b" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <a href="https://ollama.com/library/qwen2.5-coder:7b" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Ver en Ollama Library ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge quality">💎 ALTA FIDELIDAD</div>
-              <div class="model-card-header">
-                <h4>Qwen 2.5 (14B Instruct)</h4>
-                <span class="model-size-tag">~9.0 GB</span>
-              </div>
-              <p class="model-card-desc">Máxima profundidad de redacción, análisis exhaustivo y razonamiento de alto nivel. Recomendado para GPUs con 12GB+ VRAM o 16GB+ RAM.</p>
-              <div class="model-code-box">
-                <code>ollama run qwen2.5:14b</code>
-                <button class="copy-cmd-btn" data-copy="ollama run qwen2.5:14b" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <a href="https://ollama.com/library/qwen2.5:14b" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Ver en Ollama Library ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge lightweight">⚡ ULTRA LIGERO (CPU)</div>
-              <div class="model-card-header">
-                <h4>Qwen 2.5 (3B / 1.5B)</h4>
-                <span class="model-size-tag">~1.0 - 2.0 GB</span>
-              </div>
-              <p class="model-card-desc">Diseñado para ejecución rápida en laptops o procesadores sin aceleración gráfica dedicada. Consumo mínimo de memoria.</p>
-              <div class="model-code-box">
-                <code>ollama run qwen2.5:3b</code>
-                <button class="copy-cmd-btn" data-copy="ollama run qwen2.5:3b" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <a href="https://ollama.com/library/qwen2.5:3b" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Ver en Ollama Library ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge premium">🚀 NIVEL ENTERPRISE</div>
-              <div class="model-card-header">
-                <h4>Qwen 2.5 (32B Instruct)</h4>
-                <span class="model-size-tag">~20 GB</span>
-              </div>
-              <p class="model-card-desc">Rendimiento parejo a modelos comerciales cerrados. Pensado para workstations o servidores con múltiples GPUs.</p>
-              <div class="model-code-box">
-                <code>ollama run qwen2.5:32b</code>
-                <button class="copy-cmd-btn" data-copy="ollama run qwen2.5:32b" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <a href="https://ollama.com/library/qwen2.5:32b" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Ver en Ollama Library ↗
-                </a>
-              </div>
-            </div>
-          </div>
+          <div class="models-cards-grid" id="grid-ollama"></div>
         </div>
 
-        <!-- Pestaña 2: Hugging Face Oficial -->
+        <!-- Pestaña 2: Razonamiento & Compactos -->
+        <div class="model-tab-pane" id="tab-specialized" role="tabpanel" aria-labelledby="tab-btn-specialized" hidden>
+          <div class="models-cards-grid" id="grid-specialized"></div>
+        </div>
+
+        <!-- Pestaña 3: Flujos del Hub -->
+        <div class="model-tab-pane" id="tab-workflows" role="tabpanel" aria-labelledby="tab-btn-workflows" hidden>
+          <div class="models-cards-grid" id="grid-workflows"></div>
+        </div>
+
+        <!-- Pestaña 4: Hugging Face Oficial -->
         <div class="model-tab-pane" id="tab-huggingface" role="tabpanel" aria-labelledby="tab-btn-huggingface" hidden>
-          <div class="models-cards-grid">
-            <div class="model-card">
-              <div class="model-card-badge">OFICIAL SAFETENSORS</div>
-              <div class="model-card-header">
-                <h4>Qwen2.5-7B-Instruct</h4>
-                <span class="model-size-tag">Hugging Face</span>
-              </div>
-              <p class="model-card-desc">Pesos oficiales en formato SafeTensors / PyTorch / Transformers. Ideal para vLLM, TGI, SGLang o pipelines en Python.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/Qwen/Qwen2.5-7B-Instruct" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
-                  Abrir en Hugging Face 🤗 ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">OFICIAL SAFETENSORS</div>
-              <div class="model-card-header">
-                <h4>Qwen2.5-14B-Instruct</h4>
-                <span class="model-size-tag">Hugging Face</span>
-              </div>
-              <p class="model-card-desc">Pesos oficiales del modelo 14B con ventana de contexto de hasta 128k tokens y soporte multilingüe completo.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/Qwen/Qwen2.5-14B-Instruct" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
-                  Abrir en Hugging Face 🤗 ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">OFICIAL CODER</div>
-              <div class="model-card-header">
-                <h4>Qwen2.5-Coder-7B-Instruct</h4>
-                <span class="model-size-tag">Hugging Face</span>
-              </div>
-              <p class="model-card-desc">Repositorio oficial con la arquitectura optimizada para generación de código, sintaxis técnica y documentación formal.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
-                  Abrir en Hugging Face 🤗 ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">OFICIAL ENTERPRISE</div>
-              <div class="model-card-header">
-                <h4>Qwen2.5-32B-Instruct</h4>
-                <span class="model-size-tag">Hugging Face</span>
-              </div>
-              <p class="model-card-desc">Modelo insignia open-weight de 32 mil millones de parámetros de Alibaba Cloud.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/Qwen/Qwen2.5-32B-Instruct" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
-                  Abrir en Hugging Face 🤗 ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">COLECCIÓN COMPLETA</div>
-              <div class="model-card-header">
-                <h4>Colección Oficial Qwen 2.5</h4>
-                <span class="model-size-tag">0.5B a 72B</span>
-              </div>
-              <p class="model-card-desc">Colección completa oficial en Hugging Face: modelos base, instruct, matemáticos y multimodales.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/collections/Qwen/qwen25-66e2f12258ff0ad1c9119c81" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
-                  Ver Colección Completa 🤗 ↗
-                </a>
-              </div>
-            </div>
-          </div>
+          <div class="models-cards-grid" id="grid-huggingface"></div>
         </div>
 
-        <!-- Pestaña 3: Fine-Tuning & GGUF -->
+        <!-- Pestaña 5: Fine-Tuning & GGUF -->
         <div class="model-tab-pane" id="tab-finetuning" role="tabpanel" aria-labelledby="tab-btn-finetuning" hidden>
-          <div class="models-cards-grid">
-            <div class="model-card featured">
-              <div class="model-card-badge">GGUF // CUANTIZADO</div>
-              <div class="model-card-header">
-                <h4>bartowski / Qwen2.5-7B-Instruct-GGUF</h4>
-                <span class="model-size-tag">Q4_K_M, Q5_K_M, Q8_0</span>
-              </div>
-              <p class="model-card-desc">Las cuantizaciones GGUF más populares y estables del ecosistema. Listas para usar en llama.cpp, Ollama (Modelfile) y LM Studio.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Descargar GGUF en Hugging Face ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">UNSLOTH // FAST-INFERENCE</div>
-              <div class="model-card-header">
-                <h4>unsloth / Qwen2.5-7B-Instruct-GGUF</h4>
-                <span class="model-size-tag">Optimizados</span>
-              </div>
-              <p class="model-card-desc">Cuantizaciones dinámicas preparadas con Unsloth para inferencia ultra-rápida y menor uso de memoria de contexto.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/unsloth/Qwen2.5-7B-Instruct-GGUF" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Descargar Unsloth GGUF ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">GGUF CODER</div>
-              <div class="model-card-header">
-                <h4>bartowski / Qwen2.5-Coder-7B-GGUF</h4>
-                <span class="model-size-tag">Q4_K_M a Q8_0</span>
-              </div>
-              <p class="model-card-desc">Versión cuantizada en formato GGUF del modelo especializado de programación y análisis técnico.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Descargar Coder GGUF ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">FINE-TUNING COMUNITARIO</div>
-              <div class="model-card-header">
-                <h4>TobiasLogic / qwen-2.5-coder-Uncensored</h4>
-                <span class="model-size-tag">Fine-Tuned GGUF</span>
-              </div>
-              <p class="model-card-desc">Adaptación afinada y desalineada orientada a tareas técnicas avanzadas y análisis sin restricciones.</p>
-              <div class="model-code-box">
-                <code>ollama run hf.co/TobiasLogic/qwen-2.5-coder-Uncensored:Q4_K_M</code>
-                <button class="copy-cmd-btn" data-copy="ollama run hf.co/TobiasLogic/qwen-2.5-coder-Uncensored:Q4_K_M" title="Copiar comando">📋</button>
-              </div>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/TobiasLogic/qwen-2.5-coder-Uncensored" target="_blank" rel="noopener noreferrer" class="model-link-btn">
-                  Ver en Hugging Face ↗
-                </a>
-              </div>
-            </div>
-
-            <div class="model-card">
-              <div class="model-card-badge">CATÁLOGO ABIERTO</div>
-              <div class="model-card-header">
-                <h4>Modelos Fine-Tuning de la Comunidad</h4>
-                <span class="model-size-tag">Hugging Face Hub</span>
-              </div>
-              <p class="model-card-desc">Variantes y librerías afinadas por la comunidad (médicas, legales, académicas y creativas) basadas en Qwen 2.5.</p>
-              <div class="model-card-actions">
-                <a href="https://huggingface.co/models?search=qwen2.5-instruct" target="_blank" rel="noopener noreferrer" class="model-link-btn primary">
-                  Explorar Modelos Fine-Tuned 🤗 ↗
-                </a>
-              </div>
-            </div>
-          </div>
+          <div class="models-cards-grid" id="grid-finetuning"></div>
         </div>
       </div>
     </div>
@@ -839,6 +523,6 @@
   <!-- CONTENEDOR DE NOTIFICACIONES TOAST -->
   <div class="toast-container" id="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=1.5.1"></script>
 </body>
 </html>
