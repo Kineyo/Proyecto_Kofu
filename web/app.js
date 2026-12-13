@@ -8,10 +8,18 @@
  * - Parser Markdown seguro por bloques con renderizado rAF, toasts y modales accesibles
  */
 
-const API_BASE =
-  window.location.origin && window.location.origin !== "null"
-    ? window.location.origin
-    : "http://127.0.0.1:8000";
+const API_BASE = (() => {
+  const origin = window.location.origin || "";
+  const isTauri =
+    typeof window.__TAURI__ !== "undefined" ||
+    typeof window.__TAURI_INTERNALS__ !== "undefined" ||
+    origin.startsWith("tauri:") ||
+    origin === "http://tauri.localhost" ||
+    origin === "https://tauri.localhost" ||
+    !origin ||
+    origin === "null";
+  return isTauri ? "http://127.0.0.1:8000" : origin;
+})();
 const STORAGE_KEY = "kofu_local_workspace_v1";
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_TEXT_READ_BYTES = 2 * 1024 * 1024; // 2 MB

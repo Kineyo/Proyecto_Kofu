@@ -156,6 +156,8 @@ fn handle_connection(mut stream: TcpStream, ctx: &BridgeContext) -> std::io::Res
             let models = ctx.llm.list_models(true);
             (200, json!({ "models": models }))
         }
+        ("GET", "/templates") => handle_templates(ctx),
+        ("GET", "/templates/packages") => handle_template_packages(ctx),
         ("POST", "/chat") => handle_chat(&body, ctx),
         ("POST", "/office/word") => handle_office(&body, ctx, OfficeFormat::Docx),
         ("POST", "/office/powerpoint") => handle_office(&body, ctx, OfficeFormat::Pptx),
@@ -209,8 +211,86 @@ fn handle_chat(body: &[u8], ctx: &BridgeContext) -> (u16, Value) {
     }
 }
 
+fn handle_templates(ctx: &BridgeContext) -> (u16, Value) {
+    let word = list_template_names(&ctx.paths.templates_dir.join("word"), "dotx");
+    let powerpoint = list_template_names(&ctx.paths.templates_dir.join("powerpoint"), "potx");
+    (200, json!({ "word": word, "powerpoint": powerpoint }))
+}
+
+fn handle_template_packages(ctx: &BridgeContext) -> (u16, Value) {
+    let index_path = ctx.paths.packages_dir.join("index.json");
+    if let Ok(raw) = fs::read_to_string(&index_path) {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+            if parsed.is_array() {
+                return (200, json!({ "packages": parsed }));
+            }
+            return (200, parsed);
+        }
+    }
+    (200, json!({ "packages": [] }))
+}
+
+fn list_template_names(dir: &Path, expected_ext: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+            if ext != expected_ext {
+                return None;
+            }
+            p.file_name()?.to_str().map(str::to_string)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn resolve_template_file(ctx: &BridgeContext, format: OfficeFormat, raw_tpl: &str) -> Result<Option<String>, String> {
+    let trimmed = raw_tpl.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.contains('\0') || trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
+        return Err("Nombre de plantilla inválido".to_string());
+    }
+    let (subdir, ext) = match format {
+        OfficeFormat::Docx => ("word", "dotx"),
+        OfficeFormat::Pptx => ("powerpoint", "potx"),
+    };
+    let base = ctx.paths.templates_dir.join(subdir);
+    let direct = base.join(trimmed);
+    if direct.is_file() {
+        return Ok(Some(direct.to_string_lossy().to_string()));
+    }
+    let with_ext = base.join(format!("{trimmed}.{ext}"));
+    if with_ext.is_file() {
+        return Ok(Some(with_ext.to_string_lossy().to_string()));
+    }
+    Ok(None)
+}
+
+fn build_generate_options_from_json(req: &Value) -> GenerateOptions {
+    let mut opts = GenerateOptions::default();
+    opts.model = req.get("model").and_then(Value::as_str).map(str::to_string);
+    opts.system_prompt = req
+        .get("system_prompt")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(temp) = req.get("temperature").and_then(Value::as_f64) {
+        opts.temperature = temp;
+    }
+    opts
+}
+
 fn handle_office(body: &[u8], ctx: &BridgeContext, format: OfficeFormat) -> (u16, Value) {
-    let Ok(req) = serde_json::from_slice::<Value>(body) else {
+    let Ok(mut req) = serde_json::from_slice::<Value>(body) else {
         return (400, json!({ "error": "Invalid JSON body" }));
     };
 
@@ -223,6 +303,97 @@ fn handle_office(body: &[u8], ctx: &BridgeContext, format: OfficeFormat) -> (u16
         Ok(p) => p,
         Err(msg) => return (400, json!({ "ok": false, "error": msg })),
     };
+
+    if let Some(tpl_name) = req.get("template").and_then(Value::as_str).map(str::to_string) {
+        match resolve_template_file(ctx, format, &tpl_name) {
+            Ok(Some(resolved_tpl)) => {
+                if let Some(obj) = req.as_object_mut() {
+                    obj.insert("template_path".to_string(), Value::String(resolved_tpl));
+                }
+            }
+            Ok(None) => {}
+            Err(msg) => return (400, json!({ "ok": false, "error": msg })),
+        }
+    }
+
+    let has_content = match format {
+        OfficeFormat::Docx => req.get("content").and_then(Value::as_array).is_some()
+            || req.get("content_data").and_then(Value::as_array).is_some()
+            || req.get("blocks").and_then(Value::as_array).is_some(),
+        OfficeFormat::Pptx => req.get("slides").and_then(Value::as_array).is_some()
+            || req.get("slides_data").and_then(Value::as_array).is_some(),
+    };
+
+    if !has_content {
+        let topic = req
+            .get("topic")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if topic.is_empty() {
+            return (
+                400,
+                json!({ "ok": false, "error": "Se requiere 'topic' o estructura 'content'/'slides'" }),
+            );
+        }
+        let source_content = req
+            .get("source_content")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let prompt = match format {
+            OfficeFormat::Docx => format!(
+                "Genera un objeto JSON estricto con la clave \"content\" (arreglo de bloques) en español sobre: {topic}.\n\
+                 Cada bloque debe tener {{\"type\":\"heading\"|\"paragraph\"|\"bullets\"|\"table\",\"text\":...}} \
+                 (para bullets usa \"items\":[...], para table usa \"rows\":[[...]]).{}\n\
+                 Responde únicamente con JSON válido.",
+                if source_content.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nMaterial de apoyo:\n{source_content}")
+                }
+            ),
+            OfficeFormat::Pptx => format!(
+                "Genera un objeto JSON estricto con la clave \"slides\" (arreglo de 5 a 7 diapositivas) en español sobre: {topic}.\n\
+                 Cada diapositiva debe tener {{\"title\":...,\"body\":...,\"notes\":...}}.{}\n\
+                 Responde únicamente con JSON válido.",
+                if source_content.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nMaterial de apoyo:\n{source_content}")
+                }
+            ),
+        };
+        let opts = build_generate_options_from_json(&req);
+        let generated = match ctx.llm.generate_json(&prompt, &opts) {
+            Ok(v) => v,
+            Err(err) => {
+                return (
+                    500,
+                    json!({ "ok": false, "error": format!("Error generando estructura con LLM: {err}") }),
+                )
+            }
+        };
+        if let Some(obj) = req.as_object_mut() {
+            match format {
+                OfficeFormat::Docx => {
+                    let blocks = generated
+                        .get("content")
+                        .or_else(|| generated.get("blocks"))
+                        .cloned()
+                        .unwrap_or_else(|| json!([{ "type": "heading", "text": topic }]));
+                    obj.insert("content".to_string(), blocks);
+                }
+                OfficeFormat::Pptx => {
+                    let slides = generated
+                        .get("slides")
+                        .cloned()
+                        .unwrap_or_else(|| json!([{ "title": topic, "body": "" }]));
+                    obj.insert("slides".to_string(), slides);
+                }
+            }
+        }
+    }
 
     let office_req = OfficeRequest {
         format,

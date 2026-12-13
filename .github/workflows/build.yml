@@ -1,4 +1,4 @@
-name: Build Executables (PyInstaller + C++ Launcher + llama.cpp)
+name: Build Native Tauri App (Rust + WebView + llama.cpp + Office Sidecar)
 
 on:
   push:
@@ -53,7 +53,18 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Python dependencies & PyInstaller
+      - name: Install Linux Tauri & packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            rar
+
+      - name: Install Python dependencies & PyInstaller (Office sidecar only)
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
@@ -62,30 +73,64 @@ jobs:
         run: |
           cargo build --release --manifest-path rust/kofu-core/Cargo.toml
 
-      - name: Build Kofu with PyInstaller
+      - name: Build Native Tauri v2 Desktop App
         run: |
-          pyinstaller --noconfirm kofu.spec
+          cargo build --release --manifest-path src-tauri/Cargo.toml
 
-      - name: Smoke test bundled executable (Linux/macOS)
+      - name: Build minimal Python Office sidecar (docx/pptx only)
+        run: |
+          pyinstaller --noconfirm office_worker.spec
+
+      - name: Assemble dist/kofu distribution (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
-          ./dist/kofu/kofu --help
-
-      - name: Smoke test bundled executable (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          .\dist\kofu\kofu.exe --help
-
-      - name: Install Rust kofu-launcher (Linux/macOS)
-        if: runner.os != 'Windows'
-        run: |
+          rm -rf dist/kofu
+          mkdir -p dist/kofu/office-worker
+          cp src-tauri/target/release/kofu-tauri dist/kofu/kofu
+          chmod +x dist/kofu/kofu
           cp rust/target/release/kofu-launcher dist/kofu/kofu-launcher
           chmod +x dist/kofu/kofu-launcher
+          cp -a dist/kofu-office-worker/. dist/kofu/office-worker/
+          chmod +x dist/kofu/office-worker/kofu-office-worker
+          cp -a templates dist/kofu/templates
 
-      - name: Install Rust kofu-launcher (Windows)
+      - name: Assemble dist/kofu distribution (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          copy rust\target\release\kofu-launcher.exe dist\kofu\kofu-launcher.exe
+          if (Test-Path dist\kofu) { Remove-Item -Recurse -Force dist\kofu }
+          New-Item -ItemType Directory -Force -Path dist\kofu\office-worker | Out-Null
+          Copy-Item src-tauri\target\release\kofu-tauri.exe dist\kofu\kofu.exe
+          Copy-Item rust\target\release\kofu-launcher.exe dist\kofu\kofu-launcher.exe
+          Copy-Item -Recurse -Force dist\kofu-office-worker\* dist\kofu\office-worker\
+          Copy-Item -Recurse -Force templates dist\kofu\templates
+
+      - name: Smoke test bundled Office sidecar & Tauri binary
+        shell: bash
+        run: |
+          python - << 'EOF'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          is_win = sys.platform == "win32"
+          kofu_bin = Path("dist/kofu") / ("kofu.exe" if is_win else "kofu")
+          launcher_bin = Path("dist/kofu") / ("kofu-launcher.exe" if is_win else "kofu-launcher")
+          worker_bin = Path("dist/kofu/office-worker") / ("kofu-office-worker.exe" if is_win else "kofu-office-worker")
+          assert kofu_bin.is_file(), f"Missing {kofu_bin}"
+          assert launcher_bin.is_file(), f"Missing {launcher_bin}"
+          assert worker_bin.is_file(), f"Missing {worker_bin}"
+
+          proc = subprocess.run(
+              [str(worker_bin)],
+              input='{"action":"inspect","path":"nonexistent.docx"}\n',
+              text=True,
+              capture_output=True,
+              timeout=30,
+          )
+          data = json.loads(proc.stdout.strip())
+          assert data.get("ok") is False and data.get("error"), f"Unexpected worker output: {data}"
+          print("Office sidecar smoke test OK:", data)
+          EOF
 
       - name: Fetch llama-server binary and shared libs from ggml-org/llama.cpp
         shell: bash
@@ -244,7 +289,6 @@ jobs:
       - name: Package Portable into RAR (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y rar
           cd dist/kofu
           rar a -m5 -r ../../${{ matrix.artifact_name }}-portable.rar .
 
@@ -294,8 +338,9 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: amd64
+          Depends: libwebkit2gtk-4.1-0, libgtk-3-0
           Maintainer: Kineyo
-          Description: Kofu AI — Asistente local offline con llama.cpp y ofimatica
+          Description: Kofu AI — App nativa Tauri + Rust + llama.cpp y ofimatica offline
           CONTROL
 
           cat > "$PKG_DIR/DEBIAN/postinst" << 'POSTINST'

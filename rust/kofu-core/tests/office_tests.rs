@@ -397,3 +397,67 @@ else:
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_office_bridge_resolves_and_runs_bundled_sidecar() {
+    use kofu_core::KofuPaths;
+
+    let dir = temp_test_dir("bridge_sidecar");
+    let exec_dir = dir.join("exec");
+    let base_dir = dir.join("base");
+    let sidecar_dir = exec_dir.join("office-worker");
+    fs::create_dir_all(&sidecar_dir).unwrap();
+    fs::create_dir_all(&base_dir).unwrap();
+
+    #[cfg(not(target_os = "windows"))]
+    let sidecar_path = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = sidecar_dir.join("kofu-office-worker");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+if "--daemon" in sys.argv:
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        req = json.loads(line)
+        print(json.dumps({"ok": True, "path": req.get("output_path"), "error": None}), flush=True)
+else:
+    req = json.loads(sys.stdin.read())
+    print(json.dumps({"ok": True, "path": req.get("output_path"), "error": None}), flush=True)
+"#;
+        fs::write(&p, script).unwrap();
+        let mut perms = fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&p, perms).unwrap();
+        p
+    };
+
+    #[cfg(target_os = "windows")]
+    let sidecar_path = {
+        let p = sidecar_dir.join("kofu-office-worker.exe");
+        fs::write(&p, b"").unwrap();
+        p
+    };
+
+    let paths = KofuPaths::from_dirs(base_dir, exec_dir);
+    let bridge = OfficeBridge::from_paths(&paths);
+    assert_eq!(bridge.sidecar_bin.as_deref(), Some(sidecar_path.as_path()));
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = dir.join("sidecar.docx");
+        let resp = bridge
+            .generate(&OfficeRequest {
+                format: OfficeFormat::Docx,
+                output_path: out.clone(),
+                payload: json!({"content": []}),
+            })
+            .unwrap();
+        assert!(resp.ok);
+        assert_eq!(resp.path.as_deref(), Some(out.to_string_lossy().as_ref()));
+        assert!(bridge.is_daemon_running());
+        bridge.shutdown_daemon();
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

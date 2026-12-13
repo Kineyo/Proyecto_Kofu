@@ -82,13 +82,8 @@ struct WarmWorker {
 }
 
 impl WarmWorker {
-    fn spawn(python_bin: &Path, worker_script: &Path) -> Result<Self, OfficeBridgeError> {
-        let mut cmd = Command::new(python_bin);
-        cmd.arg(worker_script)
-            .arg("--daemon")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+    fn spawn(sidecar_bin: Option<&Path>, python_bin: &Path, worker_script: &Path) -> Result<Self, OfficeBridgeError> {
+        let (mut cmd, spawn_bin) = build_worker_command(sidecar_bin, python_bin, worker_script, true);
 
         #[cfg(target_os = "windows")]
         {
@@ -98,16 +93,16 @@ impl WarmWorker {
         }
 
         let mut child = cmd.spawn().map_err(|source| OfficeBridgeError::Spawn {
-            python: python_bin.to_path_buf(),
+            python: spawn_bin.clone(),
             source,
         })?;
 
         let stdin = child.stdin.take().ok_or_else(|| OfficeBridgeError::Spawn {
-            python: python_bin.to_path_buf(),
+            python: spawn_bin.clone(),
             source: std::io::Error::new(std::io::ErrorKind::BrokenPipe, "missing child stdin"),
         })?;
         let stdout = child.stdout.take().ok_or_else(|| OfficeBridgeError::Spawn {
-            python: python_bin.to_path_buf(),
+            python: spawn_bin,
             source: std::io::Error::new(std::io::ErrorKind::BrokenPipe, "missing child stdout"),
         })?;
 
@@ -153,12 +148,13 @@ impl Drop for WarmWorker {
     }
 }
 
-/// Manages Python `office_worker.py` (`--daemon` JSONL with one-shot fallback)
+/// Manages `kofu-office-worker` sidecar or Python `office_worker.py` (`--daemon` JSONL with one-shot fallback)
 /// and routes `.xlsx` operations natively to [`excel_engine`].
 #[derive(Debug, Clone)]
 pub struct OfficeBridge {
     pub python_bin: PathBuf,
     pub worker_script: PathBuf,
+    pub sidecar_bin: Option<PathBuf>,
     daemon: Arc<Mutex<Option<WarmWorker>>>,
     use_daemon: bool,
 }
@@ -168,6 +164,18 @@ impl OfficeBridge {
         Self {
             python_bin,
             worker_script,
+            sidecar_bin: None,
+            daemon: Arc::new(Mutex::new(None)),
+            use_daemon: true,
+        }
+    }
+
+    /// Creates a bridge configured to use a standalone compiled `kofu-office-worker` sidecar binary.
+    pub fn with_sidecar(sidecar_bin: PathBuf) -> Self {
+        Self {
+            python_bin: PathBuf::new(),
+            worker_script: PathBuf::new(),
+            sidecar_bin: Some(sidecar_bin),
             daemon: Arc::new(Mutex::new(None)),
             use_daemon: true,
         }
@@ -178,17 +186,24 @@ impl OfficeBridge {
         Self {
             python_bin,
             worker_script,
+            sidecar_bin: None,
             daemon: Arc::new(Mutex::new(None)),
             use_daemon: false,
         }
     }
 
-    /// Resolves Python (`KOFU_PYTHON`, `exec_dir/env/...`, `base_dir/env/...`, or system `python3`/`python`)
-    /// and `backend/src/office_worker.py` from [`KofuPaths`].
+    /// Resolves bundled `kofu-office-worker` sidecar first, falling back to Python + `backend/src/office_worker.py`.
     pub fn from_paths(paths: &KofuPaths) -> Self {
+        let sidecar_bin = resolve_sidecar_bin(&paths.exec_dir, &paths.base_dir);
         let python_bin = resolve_python_bin(&paths.exec_dir, &paths.base_dir);
         let worker_script = resolve_worker_script(&paths.exec_dir, &paths.base_dir);
-        Self::new(python_bin, worker_script)
+        Self {
+            python_bin,
+            worker_script,
+            sidecar_bin,
+            daemon: Arc::new(Mutex::new(None)),
+            use_daemon: true,
+        }
     }
 
     /// Returns `true` if a warm `--daemon` worker child process is currently alive.
@@ -323,10 +338,17 @@ impl OfficeBridge {
         Ok((snapshot, response))
     }
 
+    fn active_sidecar(&self) -> Option<&Path> {
+        self.sidecar_bin.as_deref().filter(|p| p.is_file())
+    }
+
     fn call_worker_value(&self, request: &Value) -> Result<String, OfficeBridgeError> {
-        if !self.worker_script.is_file() {
+        let sidecar = self.active_sidecar();
+        if sidecar.is_none() && !self.worker_script.is_file() {
             return Err(OfficeBridgeError::WorkerNotFound(
-                self.worker_script.clone(),
+                self.sidecar_bin
+                    .clone()
+                    .unwrap_or_else(|| self.worker_script.clone()),
             ));
         }
 
@@ -341,7 +363,7 @@ impl OfficeBridge {
             }
 
             if guard.is_none() {
-                if let Ok(worker) = WarmWorker::spawn(&self.python_bin, &self.worker_script) {
+                if let Ok(worker) = WarmWorker::spawn(sidecar, &self.python_bin, &self.worker_script) {
                     *guard = Some(worker);
                 }
             }
@@ -363,11 +385,8 @@ impl OfficeBridge {
     }
 
     fn run_oneshot_json(&self, json_payload: &str) -> Result<String, OfficeBridgeError> {
-        let mut cmd = Command::new(&self.python_bin);
-        cmd.arg(&self.worker_script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let (mut cmd, spawn_bin) =
+            build_worker_command(self.active_sidecar(), &self.python_bin, &self.worker_script, false);
 
         #[cfg(target_os = "windows")]
         {
@@ -377,7 +396,7 @@ impl OfficeBridge {
         }
 
         let mut child = cmd.spawn().map_err(|source| OfficeBridgeError::Spawn {
-            python: self.python_bin.clone(),
+            python: spawn_bin.clone(),
             source,
         })?;
 
@@ -390,7 +409,7 @@ impl OfficeBridge {
         let output = child
             .wait_with_output()
             .map_err(|source| OfficeBridgeError::Spawn {
-                python: self.python_bin.clone(),
+                python: spawn_bin,
                 source,
             })?;
 
@@ -446,6 +465,63 @@ fn resolve_python_bin(exec_dir: &Path, base_dir: &Path) -> PathBuf {
     {
         PathBuf::from("python3")
     }
+}
+
+fn build_worker_command(
+    sidecar_bin: Option<&Path>,
+    python_bin: &Path,
+    worker_script: &Path,
+    daemon: bool,
+) -> (Command, PathBuf) {
+    let (mut cmd, bin_path) = if let Some(sidecar) = sidecar_bin {
+        (Command::new(sidecar), sidecar.to_path_buf())
+    } else {
+        let mut c = Command::new(python_bin);
+        c.arg(worker_script);
+        (c, python_bin.to_path_buf())
+    };
+    if daemon {
+        cmd.arg("--daemon");
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    if daemon {
+        cmd.stderr(Stdio::null());
+    } else {
+        cmd.stderr(Stdio::piped());
+    }
+    (cmd, bin_path)
+}
+
+fn resolve_sidecar_bin(exec_dir: &Path, base_dir: &Path) -> Option<PathBuf> {
+    if let Ok(custom) = env::var("KOFU_OFFICE_WORKER") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    let bin_name = "kofu-office-worker.exe";
+    #[cfg(not(target_os = "windows"))]
+    let bin_name = "kofu-office-worker";
+
+    let rels = [
+        Path::new("office-worker").join(bin_name),
+        Path::new("bin").join(bin_name),
+        PathBuf::from(bin_name),
+    ];
+    for dir in [exec_dir, base_dir] {
+        for rel in &rels {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn resolve_worker_script(exec_dir: &Path, base_dir: &Path) -> PathBuf {

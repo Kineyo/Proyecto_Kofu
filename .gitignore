@@ -9,6 +9,7 @@ build/
 dist/
 *.spec
 !kofu.spec
+!office_worker.spec
 *.deb
 *.rpm
 *.pkg.tar.zst
