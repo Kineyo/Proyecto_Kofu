@@ -262,7 +262,7 @@ pub fn run() {
     let paths = KofuPaths::resolve();
     let _ = paths.ensure_dirs();
     load_dotenv_for_paths(&paths);
-    prepend_library_paths(&paths);
+    prepend_library_paths(&paths.exec_dir);
 
     let mut llama_mgr = LlamaServerManager::new(LlamaServerConfig::new(
         paths.bin_dir.clone(),
@@ -315,6 +315,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if let Some(app_state) = window.try_state::<AppState>() {
+                    app_state.office.shutdown_daemon();
                     if let Ok(mut mgr) = app_state.llama_server.lock() {
                         mgr.stop();
                     }
