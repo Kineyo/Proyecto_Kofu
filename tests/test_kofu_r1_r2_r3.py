@@ -376,7 +376,9 @@ def test_chat_stream_cancel_event_stops_ollama_stream():
             yield json.dumps({"response": "tres", "done": True})
 
     fake_resp = FakeStreamResponse()
-    with patch("ollama_client.requests.post", return_value=fake_resp):
+    with patch.object(engine, "resolve_model", return_value="qwen3.5:4b"), patch(
+        "ollama_client.requests.post", return_value=fake_resp
+    ):
         text, _ = engine.razonar(
             "Hola",
             model="qwen3.5:4b",
