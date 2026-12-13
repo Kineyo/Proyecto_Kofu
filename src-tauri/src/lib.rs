@@ -21,6 +21,7 @@ pub struct AppState {
     pub llm: Arc<LlmClient>,
     pub office: Arc<OfficeBridge>,
     pub llama_server: Arc<Mutex<LlamaServerManager>>,
+    pub api_port: u16,
 }
 
 #[derive(Serialize)]
@@ -203,6 +204,11 @@ fn kofu_sanitize_filename(name: String, fallback: Option<String>) -> String {
 }
 
 #[tauri::command]
+fn get_api_port(state: State<'_, AppState>) -> u16 {
+    state.api_port
+}
+
+#[tauri::command]
 fn get_paths(state: State<'_, AppState>) -> PathsInfo {
     PathsInfo {
         base_dir: state.paths.base_dir.display().to_string(),
@@ -281,17 +287,18 @@ pub fn run() {
         llama_server: Arc::clone(&llama_server),
     };
 
-    let api_port = env::var("KOFU_API_PORT")
+    let preferred_port = env::var("KOFU_API_PORT")
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(8000);
-    http_bridge::start_server(bridge_ctx, api_port);
+    let bound_port = http_bridge::start_server(bridge_ctx, preferred_port);
 
     let state = AppState {
         paths,
         llm,
         office,
         llama_server: Arc::clone(&llama_server),
+        api_port: bound_port,
     };
 
     tauri::Builder::default()
@@ -310,6 +317,7 @@ pub fn run() {
             kofu_strip_think_tags,
             kofu_extract_json,
             kofu_sanitize_filename,
+            get_api_port,
             get_paths,
         ])
         .on_window_event(|window, event| {

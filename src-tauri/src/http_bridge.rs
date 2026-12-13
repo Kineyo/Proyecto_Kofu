@@ -23,11 +23,28 @@ pub struct BridgeContext {
     pub llama_server: Arc<Mutex<LlamaServerManager>>,
 }
 
-pub fn start_server(ctx: BridgeContext, port: u16) {
-    let addr = format!("127.0.0.1:{port}");
-    let Ok(listener) = TcpListener::bind(&addr) else {
-        eprintln!("[kofu-tauri] local HTTP bridge skipped: {addr} already in use");
-        return;
+pub fn start_server(ctx: BridgeContext, preferred_port: u16) -> u16 {
+    let mut bound: Option<(TcpListener, u16)> = None;
+    for offset in 0..=20u16 {
+        let Some(candidate) = preferred_port.checked_add(offset) else {
+            break;
+        };
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", candidate)) {
+            bound = Some((listener, candidate));
+            break;
+        }
+    }
+    if bound.is_none() {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) {
+            if let Ok(addr) = listener.local_addr() {
+                bound = Some((listener, addr.port()));
+            }
+        }
+    }
+
+    let Some((listener, actual_port)) = bound else {
+        eprintln!("[kofu-tauri] failed to bind local HTTP bridge on 127.0.0.1");
+        return 0;
     };
 
     thread::spawn(move || {
@@ -38,6 +55,7 @@ pub fn start_server(ctx: BridgeContext, port: u16) {
             });
         }
     });
+    actual_port
 }
 
 fn handle_connection(mut stream: TcpStream, ctx: &BridgeContext) -> std::io::Result<()> {
@@ -77,7 +95,7 @@ fn handle_connection(mut stream: TcpStream, ctx: &BridgeContext) -> std::io::Res
     }
 
     let is_cross_site = sec_fetch_site.as_deref() == Some("cross-site");
-    let origins_valid = !is_cross_site
+    let origins_valid = !origins.is_empty()
         && origins
             .iter()
             .all(|o| is_allowed_local_origin(o, is_cross_site));
@@ -100,7 +118,12 @@ fn handle_connection(mut stream: TcpStream, ctx: &BridgeContext) -> std::io::Res
     }
 
     let is_mutating = matches!(method, "POST" | "PUT" | "DELETE" | "PATCH");
-    if is_mutating && (is_cross_site || (!origins.is_empty() && !origins_valid)) {
+    let cross_origin_blocked = if origins.is_empty() {
+        is_cross_site
+    } else {
+        !origins_valid
+    };
+    if is_mutating && cross_origin_blocked {
         return write_json(
             &mut stream,
             403,
@@ -130,6 +153,10 @@ fn handle_connection(mut stream: TcpStream, ctx: &BridgeContext) -> std::io::Res
         if let Some(raw_filename) = path.strip_prefix("/files/download/") {
             return serve_output_download(&mut stream, ctx, raw_filename, allowed_origin);
         }
+    }
+
+    if method == "POST" && path == "/chat/stream" {
+        return handle_chat_stream(&mut stream, &body, ctx, allowed_origin);
     }
 
     let (status, payload) = match (method, path) {
@@ -177,6 +204,74 @@ fn handle_connection(mut stream: TcpStream, ctx: &BridgeContext) -> std::io::Res
     };
 
     write_json(&mut stream, status, &payload.to_string(), allowed_origin)
+}
+
+fn handle_chat_stream(
+    stream: &mut TcpStream,
+    body: &[u8],
+    ctx: &BridgeContext,
+    allowed_origin: Option<&str>,
+) -> std::io::Result<()> {
+    let Ok(req) = serde_json::from_slice::<Value>(body) else {
+        return write_json(
+            stream,
+            400,
+            &json!({ "detail": "Invalid JSON body" }).to_string(),
+            allowed_origin,
+        );
+    };
+
+    let prompt = req
+        .get("message")
+        .or_else(|| req.get("prompt"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    if prompt.trim().is_empty() {
+        return write_json(
+            stream,
+            400,
+            &json!({ "detail": "Missing 'message' or 'prompt'" }).to_string(),
+            allowed_origin,
+        );
+    }
+
+    let opts = build_generate_options_from_json(&req);
+    let cors = cors_origin_headers(allowed_origin);
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/event-stream; charset=utf-8\r\n\
+         Cache-Control: no-cache\r\n\
+         {cors}\
+         Connection: close\r\n\r\n"
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.flush()?;
+
+    let mut write_failed = false;
+    let res = ctx.llm.generate_stream(&prompt, &opts, None, |delta| {
+        if write_failed || delta.is_empty() {
+            return;
+        }
+        let evt = format!("data: {}\n\n", json!({ "type": "chunk", "delta": delta }));
+        if stream.write_all(evt.as_bytes()).is_err() || stream.flush().is_err() {
+            write_failed = true;
+        }
+    });
+
+    if !write_failed {
+        let final_evt = match res {
+            Ok(full) => format!("data: {}\n\n", json!({ "type": "done", "response": full })),
+            Err(err) => format!(
+                "data: {}\n\n",
+                json!({ "type": "error", "code": 500, "detail": err.to_string() })
+            ),
+        };
+        let _ = stream.write_all(final_evt.as_bytes());
+        let _ = stream.flush();
+    }
+    Ok(())
 }
 
 fn handle_chat(body: &[u8], ctx: &BridgeContext) -> (u16, Value) {
@@ -1013,4 +1108,22 @@ fn write_binary(
         stream.write_all(body)?;
     }
     stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_local_origin;
+
+    #[test]
+    fn test_tauri_and_local_origins() {
+        assert!(is_allowed_local_origin("tauri://localhost", true));
+        assert!(is_allowed_local_origin("http://tauri.localhost", true));
+        assert!(is_allowed_local_origin("https://tauri.localhost", true));
+        assert!(is_allowed_local_origin("http://127.0.0.1:8000", true));
+        assert!(is_allowed_local_origin("http://localhost:5173", true));
+        assert!(is_allowed_local_origin("null", false));
+        assert!(!is_allowed_local_origin("null", true));
+        assert!(!is_allowed_local_origin("https://evil.com", false));
+        assert!(!is_allowed_local_origin("http://localhost.evil.com", false));
+    }
 }

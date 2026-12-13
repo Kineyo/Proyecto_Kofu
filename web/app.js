@@ -8,7 +8,7 @@
  * - Parser Markdown seguro por bloques con renderizado rAF, toasts y modales accesibles
  */
 
-const API_BASE = (() => {
+let API_BASE = (() => {
   const origin = window.location.origin || "";
   const isTauri =
     typeof window.__TAURI__ !== "undefined" ||
@@ -878,6 +878,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     renderChatList();
     renderActiveConversation();
+  }
+
+  const tauriInvoke = getTauriInvoke();
+  if (tauriInvoke) {
+    try {
+      const boundPort = await tauriInvoke("get_api_port");
+      if (typeof boundPort === "number" && boundPort > 0 && boundPort <= 65535) {
+        API_BASE = `http://127.0.0.1:${boundPort}`;
+      }
+    } catch (_) {}
   }
 
   await Promise.all([
