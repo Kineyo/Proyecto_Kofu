@@ -248,14 +248,78 @@ jobs:
           )
           EOF
 
-      - name: Package into RAR (Linux)
+      - name: Package Portable into RAR (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y rar
           cd dist/kofu
-          rar a -m5 -r ../../${{ matrix.artifact_name }}.rar .
+          rar a -m5 -r ../../${{ matrix.artifact_name }}-portable.rar .
 
-      - name: Package into RAR (macOS)
+      - name: Build Linux .deb Installer
+        if: runner.os == 'Linux'
+        run: |
+          PKG_DIR="pkg_deb"
+          rm -rf "$PKG_DIR"
+          mkdir -p "$PKG_DIR/DEBIAN" \
+                   "$PKG_DIR/opt/kofu" \
+                   "$PKG_DIR/usr/local/bin" \
+                   "$PKG_DIR/usr/share/applications" \
+                   "$PKG_DIR/usr/share/icons/hicolor/scalable/apps"
+
+          cp -a dist/kofu/. "$PKG_DIR/opt/kofu/"
+          chmod +x "$PKG_DIR/opt/kofu/kofu" "$PKG_DIR/opt/kofu/kofu-launcher"
+          cp web/favicon.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/kofu.svg"
+
+          cat > "$PKG_DIR/usr/local/bin/kofu" << 'SH'
+          #!/bin/sh
+          exec /opt/kofu/kofu-launcher "$@"
+          SH
+          chmod 755 "$PKG_DIR/usr/local/bin/kofu"
+
+          cat > "$PKG_DIR/usr/share/applications/kofu.desktop" << 'DESKTOP'
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Kofu AI
+          Comment=Asistente local de IA y ofimática con llama.cpp
+          Exec=/opt/kofu/kofu-launcher
+          Icon=kofu
+          Terminal=false
+          Categories=Office;Utility;
+          StartupNotify=true
+          DESKTOP
+          chmod 644 "$PKG_DIR/usr/share/applications/kofu.desktop"
+
+          DEB_VERSION="1.5.0"
+          if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            DEB_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+
+          cat > "$PKG_DIR/DEBIAN/control" << CONTROL
+          Package: kofu-ai
+          Version: ${DEB_VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Kineyo
+          Description: Kofu AI — Asistente local offline con llama.cpp y ofimatica
+          CONTROL
+
+          cat > "$PKG_DIR/DEBIAN/postinst" << 'POSTINST'
+          #!/bin/sh
+          set -e
+          if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database -q /usr/share/applications || true
+          fi
+          if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -q /usr/share/icons/hicolor || true
+          fi
+          POSTINST
+          chmod 755 "$PKG_DIR/DEBIAN/postinst"
+
+          dpkg-deb --build --root-owner-group "$PKG_DIR" "${{ matrix.artifact_name }}.deb"
+
+      - name: Package Portable into RAR (macOS)
         if: runner.os == 'macOS'
         run: |
           RAR_PATH=$(curl -fsSL https://www.rarlab.com/download.htm | grep -oE 'rar/rarmacos-arm-[0-9]+\.tar\.gz' | head -n 1 || true)
@@ -267,29 +331,80 @@ jobs:
           xattr -dr com.apple.quarantine /tmp/rar 2>/dev/null || true
           chmod +x /tmp/rar/rar
           cd dist/kofu
-          /tmp/rar/rar a -m5 -r ../../${{ matrix.artifact_name }}.rar .
+          /tmp/rar/rar a -m5 -r ../../${{ matrix.artifact_name }}-portable.rar .
 
-      - name: Package into RAR (Windows)
+      - name: Build macOS .dmg Installer
+        if: runner.os == 'macOS'
+        run: |
+          DMG_STAGE="dmg_stage"
+          APP_DIR="$DMG_STAGE/Kofu.app"
+          rm -rf "$DMG_STAGE"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp -a dist/kofu/. "$APP_DIR/Contents/MacOS/"
+          chmod +x "$APP_DIR/Contents/MacOS/kofu" "$APP_DIR/Contents/MacOS/kofu-launcher"
+
+          cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Kofu AI</string>
+            <key>CFBundleDisplayName</key>
+            <string>Kofu AI</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.kineyo.kofu</string>
+            <key>CFBundleVersion</key>
+            <string>1.5.0</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.5.0</string>
+            <key>CFBundleExecutable</key>
+            <string>kofu-launcher</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+          </dict>
+          </plist>
+          PLIST
+
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create -volname "Kofu AI" -srcfolder "$DMG_STAGE" -ov -format UDZO "${{ matrix.artifact_name }}.dmg"
+
+      - name: Package Portable into RAR (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           choco install winrar -y
           $rar = "C:\Program Files\WinRAR\Rar.exe"
           Set-Location dist\kofu
-          & $rar a -m5 -r "..\..\${{ matrix.artifact_name }}.rar" .
+          & $rar a -m5 -r "..\..\${{ matrix.artifact_name }}-portable.rar" .
 
-      - name: Upload RAR Artifact
+      - name: Build Windows Setup Wizard (.exe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DMyArtifactName=${{ matrix.artifact_name }}-setup" "/DMyDistDir=..\dist\kofu" "installer\kofu.iss"
+
+      - name: Upload Portable & Installer Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.artifact_name }}.rar
+          path: |
+            ${{ matrix.artifact_name }}-portable.rar
+            ${{ matrix.artifact_name }}.deb
+            ${{ matrix.artifact_name }}.dmg
+            ${{ matrix.artifact_name }}-setup.exe
+          if-no-files-found: ignore
 
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all RAR artifacts
+      - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           merge-multiple: true
@@ -297,5 +412,9 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: "*.rar"
+          files: |
+            *.rar
+            *.deb
+            *.dmg
+            *-setup.exe
           generate_release_notes: true
