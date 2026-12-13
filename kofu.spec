@@ -86,8 +86,8 @@ excludes = [
 ]
 
 a = Analysis(
-    ['main.py'],
-    pathex=['.', 'backend/src'],
+    ['backend/src/main.py'],
+    pathex=['backend/src'],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

@@ -74,6 +74,16 @@ jobs:
         run: |
           pyinstaller --noconfirm kofu.spec
 
+      - name: Smoke test bundled executable (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          ./dist/kofu/kofu --help
+
+      - name: Smoke test bundled executable (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          .\dist\kofu\kofu.exe --help
+
       - name: Compile C++ Launcher (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
