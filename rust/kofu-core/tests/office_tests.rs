@@ -429,6 +429,7 @@ else:
         let mut perms = fs::metadata(&p).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&p, perms).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
         p
     };
 

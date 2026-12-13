@@ -92,7 +92,7 @@ impl WarmWorker {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd.spawn().map_err(|source| OfficeBridgeError::Spawn {
+        let mut child = spawn_with_retry(&mut cmd).map_err(|source| OfficeBridgeError::Spawn {
             python: spawn_bin.clone(),
             source,
         })?;
@@ -395,7 +395,7 @@ impl OfficeBridge {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd.spawn().map_err(|source| OfficeBridgeError::Spawn {
+        let mut child = spawn_with_retry(&mut cmd).map_err(|source| OfficeBridgeError::Spawn {
             python: spawn_bin.clone(),
             source,
         })?;
@@ -464,6 +464,20 @@ fn resolve_python_bin(exec_dir: &Path, base_dir: &Path) -> PathBuf {
     #[cfg(not(target_os = "windows"))]
     {
         PathBuf::from("python3")
+    }
+}
+
+fn spawn_with_retry(cmd: &mut Command) -> std::io::Result<Child> {
+    let mut attempt = 0;
+    loop {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(err) if err.raw_os_error() == Some(26) && attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 
