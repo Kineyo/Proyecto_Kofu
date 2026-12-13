@@ -1,0 +1,19 @@
+[package]
+name = "kofu-core"
+version = "1.5.0"
+edition = "2021"
+description = "Core native Rust library for Kofu AI (text/JSON utilities, path/env resolution, llama-server lifecycle, LLM client, and Python Office bridge)"
+license = "MIT"
+
+[lib]
+name = "kofu_core"
+crate-type = ["rlib", "cdylib"]
+doctest = false
+
+[dependencies]
+calamine = "0.40"
+rust_xlsxwriter = "0.106"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+ureq = { version = "2.10", default-features = false, features = ["json", "tls"] }

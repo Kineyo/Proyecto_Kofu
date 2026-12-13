@@ -51,3 +51,13 @@ native/*.so
 native/*.dll
 native/*.dylib
 models/*.gguf
+
+# Rust / C++ / Compiled & debug outputs
+debug/
+target/
+rust/target/
+rust/target/debug/*
+src-tauri/target/
+**/target/debug/
+*.pdb
+*.dSYM/

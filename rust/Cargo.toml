@@ -1,0 +1,3 @@
+[workspace]
+members = ["kofu-core"]
+resolver = "2"

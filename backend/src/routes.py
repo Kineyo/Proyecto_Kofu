@@ -5,23 +5,25 @@ Endpoints optimizados, seguros contra Path Traversal y con streaming eficiente d
 """
 import asyncio
 import atexit
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import inspect
 import json
 import os
+import re
 import threading
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
 from assistant import AIAssistant
 from catalog import HUB_CATEGORIES, HUB_RESOURCES, HUB_WORKFLOWS, MODEL_CATALOG
 from config import APP_VERSION, NO_MODEL_ERROR_CODE, NO_MODEL_ERROR_MESSAGE
 from ollama_client import NoModelAvailableError
-from paths import ARCHIVOS_DIR, OUTPUT_DIR, PACKAGES_DIR, TEMPLATES_DIR
+from paths import ARCHIVOS_DIR, CACHE_DIR, OUTPUT_DIR, PACKAGES_DIR, TEMPLATES_DIR
 from schemas import (
     ChatRequest,
     CorrectRequest,
@@ -726,6 +728,8 @@ def download_generated_file(filename: str):
         media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     elif ext == ".docx":
         media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif ext == ".xlsx":
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     else:
         media_type = "application/octet-stream"
 
@@ -822,6 +826,277 @@ async def upload_file(
 
     result["stored_path"] = str(file_path)
     return result
+
+
+_PREVIEW_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_MAX_PREVIEW_ASSET_BYTES = 15 * 1024 * 1024
+
+
+def _resolve_office_output_target(req: Dict[str, Any], default_ext: str) -> Path:
+    raw = req.get("output_path") or req.get("filename") or req.get("path") or ""
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise HTTPException(status_code=400, detail="Nombre o ruta de archivo de salida inválida.")
+    candidate_str = raw.strip()
+    if "/" not in candidate_str and "\\" not in candidate_str:
+        clean_name = assistant.sanitizador.sanitizar_nombre_archivo(candidate_str)
+        if not clean_name.lower().endswith(f".{default_ext}"):
+            clean_name = f"{clean_name}.{default_ext}"
+        target = (OUTPUT_DIR / clean_name).resolve()
+    else:
+        target = Path(candidate_str).resolve()
+    output_root = OUTPUT_DIR.resolve()
+    if not target.is_relative_to(output_root):
+        raise HTTPException(status_code=400, detail="Acceso denegado: ruta fuera de OUTPUT_DIR.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _resolve_existing_office_target(raw_path: str) -> Path:
+    if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+        raise HTTPException(status_code=400, detail="Ruta de archivo inválida.")
+    cleaned = raw_path.strip()
+    if "/" not in cleaned and "\\" not in cleaned:
+        target = _resolve_contained_path(str(OUTPUT_DIR / cleaned), [OUTPUT_DIR], status_code=403)
+    else:
+        target = _resolve_contained_path(cleaned, [OUTPUT_DIR, ARCHIVOS_DIR], status_code=403)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Archivo Office no encontrado.")
+    return target
+
+
+def _write_xlsx_snapshot(target_path: Path, snapshot: Dict[str, Any]) -> None:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+
+    wb = openpyxl.Workbook()
+    default_ws = wb.active
+    sheets = snapshot.get("sheets") or []
+    if not isinstance(sheets, list) or not sheets:
+        raise HTTPException(status_code=400, detail="La solicitud Excel debe incluir una lista 'sheets'.")
+
+    header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+    header_font = Font(bold=True, color="00F5D4")
+
+    for idx, sheet in enumerate(sheets):
+        if not isinstance(sheet, dict):
+            continue
+        raw_name = str(sheet.get("name") or f"Hoja {idx + 1}").strip() or f"Hoja {idx + 1}"
+        safe_title = re.sub(r"[\\/?*\[\]:]+", "_", raw_name)[:31] or f"Hoja {idx + 1}"
+        ws = default_ws if idx == 0 else wb.create_sheet(title=safe_title)
+        if idx == 0:
+            ws.title = safe_title
+
+        headers = sheet.get("headers") or []
+        rows = sheet.get("rows") or []
+        formulas = sheet.get("formulas") or {}
+
+        col_offset = 1
+        if headers:
+            for c_idx, h in enumerate(headers, start=1):
+                cell = ws.cell(row=1, column=c_idx, value=str(h))
+                cell.fill = header_fill
+                cell.font = header_font
+            row_start = 2
+        else:
+            row_start = 1
+
+        for r_idx, row_vals in enumerate(rows, start=row_start):
+            if not isinstance(row_vals, list):
+                continue
+            for c_idx, val in enumerate(row_vals, start=col_offset):
+                ws.cell(row=r_idx, column=c_idx, value=val)
+
+        if isinstance(formulas, dict):
+            for cell_ref, formula_expr in formulas.items():
+                if isinstance(cell_ref, str) and isinstance(formula_expr, str):
+                    expr = formula_expr if formula_expr.startswith("=") else f"={formula_expr}"
+                    ws[cell_ref.upper()] = expr
+
+        for col in ws.columns:
+            max_len = max((len(str(c.value or "")) for c in col), default=8)
+            col_letter = col[0].column_letter
+            ws.column_dimensions[col_letter].width = min(max(max_len + 4, 10), 42)
+
+    wb.save(str(target_path))
+
+
+def _read_xlsx_snapshot(target_path: Path) -> Dict[str, Any]:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(str(target_path), data_only=False)
+    sheets_out: List[Dict[str, Any]] = []
+    for idx, ws in enumerate(wb.worksheets):
+        all_rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        headers = [str(v) if v is not None else "" for v in all_rows[0]] if all_rows else []
+        data_rows: List[List[Any]] = []
+        formulas: Dict[str, str] = {}
+        for r_offset, raw_row in enumerate(all_rows[1:] if all_rows else [], start=2):
+            row_out: List[Any] = []
+            for c_offset, val in enumerate(raw_row, start=1):
+                if isinstance(val, str) and val.startswith("="):
+                    coord = ws.cell(row=r_offset, column=c_offset).coordinate
+                    formulas[coord] = val
+                row_out.append("" if val is None else val)
+            data_rows.append(row_out)
+        sheets_out.append({
+            "id": f"sheet_{idx}",
+            "name": ws.title,
+            "headers": headers,
+            "rows": data_rows,
+            "formulas": formulas,
+        })
+    return {
+        "format": "xlsx",
+        "title": target_path.stem,
+        "sheets": sheets_out,
+    }
+
+
+def _apply_snapshot_patch(snapshot: Dict[str, Any], target_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+    fmt = str(snapshot.get("format") or "").lower()
+    if fmt == "docx":
+        items = snapshot.get("blocks") or []
+    elif fmt == "pptx":
+        items = snapshot.get("slides") or []
+    elif fmt == "xlsx":
+        items = snapshot.get("sheets") or []
+    else:
+        raise HTTPException(status_code=400, detail=f"Formato de snapshot no soportado: {fmt}")
+
+    for item in items:
+        if isinstance(item, dict) and item.get("id") == target_id:
+            for k, v in patch.items():
+                if k != "id":
+                    item[k] = v
+            return snapshot
+    raise HTTPException(status_code=404, detail=f"Elemento objetivo '{target_id}' no encontrado.")
+
+
+def _save_snapshot_to_path(target_path: Path, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    fmt = str(snapshot.get("format") or target_path.suffix.lstrip(".")).lower()
+    if fmt == "xlsx":
+        _write_xlsx_snapshot(target_path, snapshot)
+        return _build_office_payload({"file_path": str(target_path), "filename": target_path.name})
+    if fmt in ("docx", "pptx"):
+        import office_worker
+
+        snap_copy = dict(snapshot)
+        snap_copy["format"] = fmt
+        res = office_worker.process_request({
+            "action": "save_snapshot",
+            "output_path": str(target_path),
+            "snapshot": snap_copy,
+        })
+        if not res.get("ok"):
+            raise HTTPException(status_code=500, detail=res.get("error") or "Error guardando documento.")
+        return _build_office_payload({"file_path": res.get("file_path") or str(target_path), "filename": target_path.name})
+    raise HTTPException(status_code=400, detail=f"Formato no soportado: {fmt}")
+
+
+@router.post("/office/excel")
+def create_excel_endpoint(req: Dict[str, Any] = Body(...)):
+    target = _resolve_office_output_target(req, "xlsx")
+    payload = req.get("snapshot") if isinstance(req.get("snapshot"), dict) else (req.get("payload") if isinstance(req.get("payload"), dict) else req)
+    _write_xlsx_snapshot(target, payload)
+    result = _build_office_payload({"file_path": str(target), "filename": target.name})
+    result["ok"] = True
+    result["path"] = str(target)
+    return result
+
+
+@router.post("/office/inspect")
+def inspect_office_endpoint(req: Dict[str, Any] = Body(...)):
+    raw_path = req.get("path") or req.get("file_path") or req.get("output_path") or req.get("filename") or ""
+    target = _resolve_existing_office_target(str(raw_path))
+    ext = target.suffix.lower()
+    if ext == ".xlsx":
+        return _read_xlsx_snapshot(target)
+    if ext in (".docx", ".pptx"):
+        import office_worker
+
+        res = office_worker.process_request({"action": "inspect", "path": str(target)})
+        if not res.get("ok") or not isinstance(res.get("snapshot"), dict):
+            raise HTTPException(status_code=500, detail=res.get("error") or "No se pudo inspeccionar el archivo.")
+        return res["snapshot"]
+    raise HTTPException(status_code=400, detail="Formato no soportado para inspección (usa .docx, .pptx o .xlsx).")
+
+
+@router.post("/office/save")
+def save_office_endpoint(req: Dict[str, Any] = Body(...)):
+    snapshot = req.get("snapshot") if isinstance(req.get("snapshot"), dict) else req
+    fmt = str(snapshot.get("format") or "").lower()
+    if fmt not in ("docx", "pptx", "xlsx"):
+        raise HTTPException(status_code=400, detail="Snapshot debe especificar 'format' ('docx', 'pptx' o 'xlsx').")
+    target = _resolve_office_output_target(req, fmt)
+    result = _save_snapshot_to_path(target, snapshot)
+    result["ok"] = True
+    result["path"] = str(target)
+    return result
+
+
+@router.post("/office/patch")
+def patch_office_endpoint(req: Dict[str, Any] = Body(...)):
+    raw_path = req.get("path") or req.get("file_path") or req.get("output_path") or req.get("filename") or ""
+    target_id = str(req.get("target_id") or "").strip()
+    patch = req.get("patch")
+    if not target_id or not isinstance(patch, dict):
+        raise HTTPException(status_code=400, detail="Se requieren 'target_id' y 'patch' (objeto JSON).")
+    target = _resolve_existing_office_target(str(raw_path))
+    snapshot = inspect_office_endpoint({"path": str(target)})
+    updated = _apply_snapshot_patch(snapshot, target_id, patch)
+    result = _save_snapshot_to_path(target, updated)
+    result["ok"] = True
+    result["path"] = str(target)
+    result["snapshot"] = updated
+    return result
+
+
+@router.post("/office/upload-asset")
+def upload_preview_asset_endpoint(req: Dict[str, Any] = Body(...)):
+    raw_name = str(req.get("filename") or "imagen.png")
+    data_b64 = str(req.get("data_base64") or "")
+    if not data_b64:
+        raise HTTPException(status_code=400, detail="Falta 'data_base64'.")
+    if "," in data_b64 and data_b64.lstrip().startswith("data:"):
+        data_b64 = data_b64.split(",", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(data_b64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Base64 inválido.")
+    if len(raw_bytes) > _MAX_PREVIEW_ASSET_BYTES:
+        raise HTTPException(status_code=413, detail="La imagen excede 15 MB.")
+
+    safe_name = assistant.sanitizador.sanitizar_nombre_archivo(Path(raw_name).name)
+    ext = Path(safe_name).suffix.lower()
+    if ext not in _PREVIEW_IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail="Extensión de imagen no permitida (.png, .jpg, .jpeg, .webp).")
+
+    preview_dir = (CACHE_DIR / "preview_assets").resolve()
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    final_name = f"{Path(safe_name).stem}_{uuid.uuid4().hex[:8]}{ext}"
+    target = (preview_dir / final_name).resolve()
+    if not target.is_relative_to(preview_dir):
+        raise HTTPException(status_code=403, detail="Acceso denegado.")
+    target.write_bytes(raw_bytes)
+    return {
+        "ok": True,
+        "filename": final_name,
+        "path": str(target),
+        "preview_url": f"/office/preview-asset/{final_name}",
+    }
+
+
+@router.get("/office/preview-asset/{filename}")
+def get_preview_asset_endpoint(filename: str):
+    if "\x00" in filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
+    preview_dir = (CACHE_DIR / "preview_assets").resolve()
+    target = (preview_dir / filename).resolve()
+    if not target.is_relative_to(preview_dir):
+        raise HTTPException(status_code=403, detail="Acceso denegado.")
+    if not target.is_file() or target.suffix.lower() not in _PREVIEW_IMAGE_EXTS:
+        raise HTTPException(status_code=404, detail="Imagen de vista previa no encontrada.")
+    return FileResponse(path=str(target))
 
 
 @router.post("/system/shutdown")

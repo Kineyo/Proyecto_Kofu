@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#0B0C0E"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1"/>
+  <!-- Faceted geometric terminal chevron + parallel wave plane -->
+  <polygon points="16,18 35,32 16,46 12,41 25,32 12,23" fill="#FFFFFF"/>
+  <polygon points="33,39 51,39 47,46 29,46" fill="#CBD5E1"/>
+  <polyline points="16,18 35,32 16,46" stroke="#00F5D4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="16" cy="18" r="2.1" fill="#00F5D4"/>
+  <circle cx="35" cy="32" r="2.3" fill="#00F5D4"/>
+  <circle cx="49" cy="42.5" r="2.1" fill="#00F5D4"/>
+</svg>

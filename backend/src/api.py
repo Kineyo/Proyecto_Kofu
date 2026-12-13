@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 import gzip
-import os
 import re
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

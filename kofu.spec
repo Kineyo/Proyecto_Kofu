@@ -11,11 +11,18 @@ datas = [
 ]
 
 binaries = []
-native_dir = ROOT / 'native'
-for lib_name in ('libkofu_native.so', 'kofu_native.dll', 'libkofu_native.dylib'):
-    candidate = native_dir / lib_name
-    if candidate.is_file():
-        binaries.append((str(candidate), 'native'))
+for search_dir in (ROOT / 'rust' / 'target' / 'release', ROOT / 'native'):
+    for lib_name in (
+        'libkofu_core.so',
+        'kofu_core.dll',
+        'libkofu_core.dylib',
+        'libkofu_native.so',
+        'kofu_native.dll',
+        'libkofu_native.dylib',
+    ):
+        candidate = search_dir / lib_name
+        if candidate.is_file():
+            binaries.append((str(candidate), 'native'))
 
 hiddenimports = [
     # Backend modules (backend/src)
@@ -32,7 +39,6 @@ hiddenimports = [
     'reasoning',
     'sanitization',
     'schemas',
-    'web_research',
     'native_bridge',
     # Web / ASGI / Validation
     'uvicorn',

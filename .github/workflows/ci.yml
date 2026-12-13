@@ -18,15 +18,18 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest httpx
 
-      - name: Compile native library & C++ launcher
+      - name: Build and test Rust kofu-core & kofu-launcher
         run: |
-          g++ -std=c++17 -O3 -Wall -Wextra -shared -fPIC native/kofu_native.cpp -o native/libkofu_native.so
-          g++ -std=c++17 -O2 -Wall -Wextra launcher.cpp -o kofu-launcher
+          cargo test --manifest-path rust/kofu-core/Cargo.toml
+          cargo build --release --manifest-path rust/kofu-core/Cargo.toml
 
       - name: Run tests
         run: pytest -q

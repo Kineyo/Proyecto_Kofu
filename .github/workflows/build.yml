@@ -50,25 +50,17 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install Python dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Compile native C++ acceleration library (Linux)
-        if: runner.os == 'Linux'
+      - name: Build Rust kofu-core library & kofu-launcher
         run: |
-          g++ -std=c++17 -O3 -Wall -Wextra -shared -fPIC native/kofu_native.cpp -o native/libkofu_native.so
-
-      - name: Compile native C++ acceleration library (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          g++ -std=c++17 -O3 -Wall -Wextra -shared -fPIC native/kofu_native.cpp -o native/libkofu_native.dylib
-
-      - name: Compile native C++ acceleration library (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          g++ -std=c++17 -O3 -Wall -Wextra -shared -static-libgcc -static-libstdc++ native/kofu_native.cpp -o native/kofu_native.dll
+          cargo build --release --manifest-path rust/kofu-core/Cargo.toml
 
       - name: Build Kofu with PyInstaller
         run: |
@@ -84,15 +76,16 @@ jobs:
         run: |
           .\dist\kofu\kofu.exe --help
 
-      - name: Compile C++ Launcher (Linux/macOS)
+      - name: Install Rust kofu-launcher (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
-          g++ -std=c++17 -O2 -Wall -Wextra launcher.cpp -o dist/kofu/kofu-launcher
+          cp rust/target/release/kofu-launcher dist/kofu/kofu-launcher
+          chmod +x dist/kofu/kofu-launcher
 
-      - name: Compile C++ Launcher (Windows)
+      - name: Install Rust kofu-launcher (Windows)
         if: runner.os == 'Windows'
         run: |
-          g++ -std=c++17 -O2 -Wall -Wextra -static-libgcc -static-libstdc++ launcher.cpp -o dist/kofu/kofu-launcher.exe
+          copy rust\target\release\kofu-launcher.exe dist\kofu\kofu-launcher.exe
 
       - name: Fetch llama-server binary and shared libs from ggml-org/llama.cpp
         shell: bash

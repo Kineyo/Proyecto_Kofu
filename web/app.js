@@ -838,7 +838,15 @@ const state = {
   confirmCallback: null,
   lastQuotaWarningAt: 0,
   lastDropdownSignature: "",
-  lastHubSignature: ""
+  lastHubSignature: "",
+  viewer: {
+    filePath: "",
+    snapshot: null,
+    activeSheetIndex: 0,
+    pendingImageTarget: null,
+    isLoading: false,
+    isSaving: false
+  }
 };
 
 const dom = {};
@@ -893,6 +901,7 @@ function cacheDomElements() {
   dom.modelSelect = document.getElementById("model-select");
   dom.btnModelsHub = document.getElementById("btn-models-hub");
   dom.btnTemplatesHub = document.getElementById("btn-templates-hub");
+  dom.btnOfficeViewer = document.getElementById("btn-office-viewer");
   dom.metricTps = document.getElementById("metric-tps");
   dom.metricTokens = document.getElementById("metric-tokens");
   dom.btnExportMd = document.getElementById("btn-export-md");
@@ -959,6 +968,18 @@ function cacheDomElements() {
   dom.closeConfirmModal = document.getElementById("closeConfirmModal");
   dom.confirmModalCancel = document.getElementById("confirmModalCancel");
   dom.confirmModalOk = document.getElementById("confirmModalOk");
+
+  dom.officeViewerBackdrop = document.getElementById("officeViewerBackdrop");
+  dom.officeViewerModal = document.getElementById("officeViewerModal");
+  dom.officeViewerTitle = document.getElementById("officeViewerTitle");
+  dom.officeViewerFormatBadge = document.getElementById("officeViewerFormatBadge");
+  dom.officeViewerStatus = document.getElementById("officeViewerStatus");
+  dom.officeViewerPathInput = document.getElementById("officeViewerPathInput");
+  dom.btnViewerLoad = document.getElementById("btn-viewer-load");
+  dom.btnViewerSave = document.getElementById("btn-viewer-save");
+  dom.closeOfficeViewerModal = document.getElementById("closeOfficeViewerModal");
+  dom.officeViewerBody = document.getElementById("officeViewerBody");
+  dom.officeViewerImageInput = document.getElementById("officeViewerImageInput");
 
   dom.toastContainer = document.getElementById("toast-container");
 }
@@ -1249,7 +1270,7 @@ function bindEvents() {
   // Selector de formato ofimático
   dom.docTypeSelect.addEventListener("change", () => {
     const docType = dom.docTypeSelect.value;
-    dom.templateWrapper.classList.toggle("hidden", !docType);
+    dom.templateWrapper.classList.toggle("hidden", !docType || docType === "excel");
     updateTemplateDropdown();
   });
 
@@ -1298,6 +1319,10 @@ function bindEvents() {
       }
       if (dom.modelsModalBackdrop.classList.contains("open")) {
         closeModelsHub();
+        return;
+      }
+      if (dom.officeViewerBackdrop && dom.officeViewerBackdrop.classList.contains("open")) {
+        closeOfficeViewer();
         return;
       }
       if (dom.sidebar.classList.contains("mobile-open")) {
@@ -1416,6 +1441,9 @@ function bindEvents() {
 
   // Delegación de eventos dentro de #modelsModal para tarjetas dinámicas
   initModelsModalDelegation();
+
+  // Visor y Mini-Editor Office + botón "Ver / Editar" en mensajes
+  initOfficeViewerEvents();
 }
 
 function applyComposerPreset({ prompt, docType = "", template = "", model = "" }) {
@@ -1587,9 +1615,25 @@ function renderActiveConversation() {
 function buildDownloadCardHtml(downloadInfo) {
   if (!downloadInfo || !downloadInfo.filename) return "";
   const isWord = Boolean(downloadInfo.isWord);
+  const isExcel =
+    Boolean(downloadInfo.isExcel) ||
+    downloadInfo.format === "xlsx" ||
+    /\.xlsx$/i.test(downloadInfo.filename);
+  const format = downloadInfo.format || (isWord ? "docx" : isExcel ? "xlsx" : "pptx");
   const safeUrl = isSafeUrl(downloadInfo.url) ? downloadInfo.url : null;
   const safeFilename = escapeHtml(downloadInfo.filename);
-  const subtitle = isWord ? "Documento Word (.docx)" : "Presentación PowerPoint (.pptx)";
+  const fileRef = downloadInfo.filePath || downloadInfo.filename;
+  const subtitle = isWord
+    ? "Documento Word (.docx)"
+    : isExcel
+    ? "Hoja de cálculo Excel (.xlsx)"
+    : "Presentación PowerPoint (.pptx)";
+  const iconSrc = isWord
+    ? "assets/icons/doc-word.svg"
+    : isExcel
+    ? "assets/icons/doc-excel.svg"
+    : "assets/icons/doc-slides.svg";
+  const icon = `<img src="${iconSrc}" alt="${escapeHtml(format.toUpperCase())}" class="download-icon-img" width="28" height="28">`;
 
   const actionHtml = safeUrl
     ? `<a href="${escapeHtml(safeUrl)}" download="${safeFilename}" class="download-action-btn">Descargar</a>`
@@ -1598,13 +1642,16 @@ function buildDownloadCardHtml(downloadInfo) {
   return `
     <div class="download-card">
       <div class="download-card-content">
-        <div class="download-icon" aria-hidden="true">${isWord ? "📄" : "📊"}</div>
+        <div class="download-icon" aria-hidden="true">${icon}</div>
         <div class="download-meta">
           <span class="download-title">${safeFilename}</span>
           <span class="download-subtitle">${subtitle}</span>
         </div>
       </div>
-      ${actionHtml}
+      <div class="download-card-actions">
+        <button type="button" class="viewer-open-btn" data-file-path="${escapeHtml(fileRef)}" data-format="${escapeHtml(format)}">Ver / Editar</button>
+        ${actionHtml}
+      </div>
     </div>
   `;
 }
@@ -1623,7 +1670,7 @@ function appendMessageToDom(role, content, msgIndex, isStreaming = false, downlo
 
     row.innerHTML = `
       <div class="assistant-wrapper">
-        <div class="assistant-avatar ${isStreaming ? "assistant-Avatar-pulse" : ""}" aria-hidden="true">✦</div>
+        <div class="assistant-avatar ${isStreaming ? "assistant-Avatar-pulse" : ""}" aria-hidden="true"><img src="assets/icons/assistant-mark.svg" alt="" class="assistant-avatar-img" width="26" height="26"></div>
         <div class="assistant-content">
           <div class="markdown-body">${renderMarkdown(content)}</div>
           ${downloadCardHtml}
@@ -1753,11 +1800,14 @@ function renderAttachmentChips() {
 
   state.attachments.forEach((item, idx) => {
     const chip = document.createElement("div");
-    chip.className = "attachment-chip";
+    const isTarget = item.kind === "office-target";
+    chip.className = isTarget ? "attachment-chip office-target" : "attachment-chip";
     const statusLabel = item.uploading ? " (procesando...)" : "";
+    const icon = isTarget ? "🎯" : "📎";
+    const displayLabel = isTarget ? (item.label || item.name) : item.name;
     chip.innerHTML = `
-      <span>📎 ${escapeHtml(item.name)}${escapeHtml(statusLabel)}</span>
-      <button type="button" class="attachment-remove" title="Quitar" aria-label="Quitar ${escapeHtml(item.name)}">✕</button>
+      <span>${icon} ${escapeHtml(displayLabel)}${escapeHtml(statusLabel)}</span>
+      <button type="button" class="attachment-remove" title="Quitar" aria-label="Quitar ${escapeHtml(displayLabel)}">✕</button>
     `;
     chip.querySelector(".attachment-remove").addEventListener("click", () => {
       state.attachments.splice(idx, 1);
@@ -1787,22 +1837,39 @@ async function handleSendMessage() {
   const docType = dom.docTypeSelect.value;
   const selectedTemplate = dom.templateSelect.value;
 
+  const officeTargets = state.attachments.filter((a) => a.kind === "office-target");
+  const regularAttachments = state.attachments.filter((a) => a.kind !== "office-target");
+
   let attachedText = "";
-  if (state.attachments.length > 0) {
-    attachedText = state.attachments
+  if (regularAttachments.length > 0) {
+    attachedText = regularAttachments
       .map((a) => `[Archivo: ${a.name}]\n${a.content}`)
       .join("\n\n");
+  }
+  if (state.attachments.length > 0) {
     state.attachments = [];
     renderAttachmentChips();
   }
 
   let composedPrompt = rawText;
-  if (attachedText) {
+  if (officeTargets.length > 0) {
+    const targetSummary = officeTargets
+      .map((t) => `[Objetivo Office (${(t.format || "").toUpperCase()}): ${t.label} • id=${t.targetId}]`)
+      .join("\n");
+    composedPrompt = [rawText, targetSummary, attachedText].filter(Boolean).join("\n\n");
+  } else if (attachedText) {
     composedPrompt = `${rawText}\n\n${attachedText}`.trim();
   }
 
   if (chat.messages.length === 0) {
-    const prefix = docType === "word" ? "Doc: " : docType === "powerpoint" ? "PPT: " : "";
+    const prefix =
+      docType === "word"
+        ? "Doc: "
+        : docType === "powerpoint"
+        ? "PPT: "
+        : docType === "excel"
+        ? "XLS: "
+        : "";
     chat.title = (prefix + (rawText || "Documento sin título")).slice(0, 36);
     renderChatList(dom.searchChats.value.trim().toLowerCase());
   }
@@ -1818,7 +1885,9 @@ async function handleSendMessage() {
   setGeneratingState(true);
   scrollToBottom();
 
-  if (docType === "word" || docType === "powerpoint") {
+  if (officeTargets.length > 0) {
+    await handleOfficeTargetPatch(rawText, officeTargets, attachedText, chat);
+  } else if (docType === "word" || docType === "powerpoint" || docType === "excel") {
     await handleOfficeGeneration(docType, rawText, selectedTemplate, attachedText, chat);
   } else {
     await handleChatGeneration(composedPrompt, chat);
@@ -1852,29 +1921,41 @@ function buildConnectionErrorMessage(err) {
 
 async function handleOfficeGeneration(docType, topic, template, sourceContent, chat) {
   const isWord = docType === "word";
-  const baseEndpoint = isWord ? "/office/word" : "/office/powerpoint";
+  const isExcel = docType === "excel";
+  const baseEndpoint = isWord ? "/office/word" : isExcel ? "/office/excel" : "/office/powerpoint";
+  const docLabel = isWord
+    ? "Documento Word (.docx)"
+    : isExcel
+    ? "Hoja de cálculo Excel (.xlsx)"
+    : "Presentación PowerPoint (.pptx)";
   const cleanTopic =
     topic ||
     (sourceContent
       ? isWord
         ? "Documento técnico basado en archivos adjuntos"
+        : isExcel
+        ? "Libro de cálculo basado en archivos adjuntos"
         : "Presentación ejecutiva basada en archivos adjuntos"
       : isWord
       ? "Documento_Kofu"
+      : isExcel
+      ? "Libro_Kofu"
       : "Presentacion_Kofu");
   const safeName =
     cleanTopic
       .substring(0, 28)
       .replace(/[^a-zA-Z0-9_-]/g, "_")
-      .replace(/^_+|_+$/g, "") || (isWord ? "Documento" : "Presentacion");
+      .replace(/^_+|_+$/g, "") || (isWord ? "Documento" : isExcel ? "Libro" : "Presentacion");
   const uniqueSuffix = Date.now().toString(36).slice(-4);
   const filename = isWord
     ? `Kofu_${safeName}_${uniqueSuffix}.docx`
+    : isExcel
+    ? `Kofu_${safeName}_${uniqueSuffix}.xlsx`
     : `Kofu_${safeName}_${uniqueSuffix}.pptx`;
 
   const assistantMsg = {
     role: "assistant",
-    content: `Generando ${isWord ? "Documento Word (.docx)" : "Presentación PowerPoint (.pptx)"} con Kofu...\n*Modelo:* \`${state.params.model}\` ${template ? `• *Plantilla:* \`${template}\`` : ""}`
+    content: `Generando ${docLabel} con Kofu...\n*Modelo:* \`${state.params.model}\` ${template && !isExcel ? `• *Plantilla:* \`${template}\`` : ""}`
   };
   chat.messages.push(assistantMsg);
   const assistantRow = appendMessageToDom("assistant", assistantMsg.content, chat.messages.length - 1, true);
@@ -1913,7 +1994,7 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
     filename,
     template: template || undefined,
     style: isWord ? "professional" : undefined,
-    theme: isWord ? undefined : "professional",
+    theme: isWord || isExcel ? undefined : "professional",
     modo: state.params.mode || "local",
     model: state.params.model,
     api_key: state.params.mode === "online" ? state.params.apiKey : undefined,
@@ -1924,44 +2005,62 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
   try {
     let resultData = null;
 
-    // Intentar endpoint SSE si está disponible
-    const streamResp = await fetch(`${API_BASE}${baseEndpoint}/stream`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal
-    }).catch((err) => {
-      if (err.name === "AbortError") throw err;
-      return null;
-    });
-
-    if (streamResp && streamResp.ok && (streamResp.headers.get("content-type") || "").includes("text/event-stream")) {
-      resultData = await consumeOfficeSseStream(streamResp, setProgress);
+    if (isExcel) {
+      setProgress(25, "Estructurando hojas, columnas y fórmulas...");
+      const xlsxSnapshot = await buildXlsxSnapshotFromPrompt(cleanTopic, sourceContent, signal);
+      setProgress(70, "Compilando libro .xlsx nativo en Rust...");
+      const excelPayload = {
+        filename,
+        title: xlsxSnapshot.title || cleanTopic,
+        sheets: xlsxSnapshot.sheets
+      };
+      resultData = await callOfficeBridgeApi(
+        "/office/excel",
+        excelPayload,
+        "generate_excel",
+        { outputPath: filename, payload: excelPayload },
+        signal
+      );
     } else {
-      if (streamResp && !streamResp.ok && streamResp.status !== 404 && streamResp.status !== 405) {
-        const errBody = await streamResp.json().catch(() => ({}));
-        const error = new Error(errBody.detail || "Fallo en la generación ofimática.");
-        error.httpStatus = streamResp.status;
-        error.detail = errBody.detail;
-        throw error;
-      }
-
-      setProgress(35, "Generando estructura y contenido...");
-      const jsonResp = await fetch(`${API_BASE}${baseEndpoint}`, {
+      // Intentar endpoint SSE si está disponible
+      const streamResp = await fetch(`${API_BASE}${baseEndpoint}/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
         signal
+      }).catch((err) => {
+        if (err.name === "AbortError") throw err;
+        return null;
       });
 
-      if (!jsonResp.ok) {
-        const errBody = await jsonResp.json().catch(() => ({}));
-        const error = new Error(errBody.detail || "Fallo en la generación ofimática.");
-        error.httpStatus = jsonResp.status;
-        error.detail = errBody.detail;
-        throw error;
+      if (streamResp && streamResp.ok && (streamResp.headers.get("content-type") || "").includes("text/event-stream")) {
+        resultData = await consumeOfficeSseStream(streamResp, setProgress);
+      } else {
+        if (streamResp && !streamResp.ok && streamResp.status !== 404 && streamResp.status !== 405) {
+          const errBody = await streamResp.json().catch(() => ({}));
+          const error = new Error(errBody.detail || errBody.error || "Fallo en la generación ofimática.");
+          error.httpStatus = streamResp.status;
+          error.detail = errBody.detail || errBody.error;
+          throw error;
+        }
+
+        setProgress(35, "Generando estructura y contenido...");
+        const jsonResp = await fetch(`${API_BASE}${baseEndpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal
+        });
+
+        if (!jsonResp.ok) {
+          const errBody = await jsonResp.json().catch(() => ({}));
+          const error = new Error(errBody.detail || errBody.error || "Fallo en la generación ofimática.");
+          error.httpStatus = jsonResp.status;
+          error.detail = errBody.detail || errBody.error;
+          throw error;
+        }
+        resultData = await jsonResp.json();
       }
-      resultData = await jsonResp.json();
     }
 
     if (assistantRow.isConnected) {
@@ -1969,7 +2068,9 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
       progressEl.remove();
     }
 
-    const finalFilename = resultData.filename || filename;
+    const storedFilePath = resultData.file_path || resultData.path || "";
+    const derivedFilename = storedFilePath ? storedFilePath.split(/[\\/]/).pop() : "";
+    const finalFilename = resultData.filename || derivedFilename || filename;
     const rawDownloadUrl =
       resultData.download_url ||
       `/files/download/${encodeURIComponent(finalFilename)}`;
@@ -1980,12 +2081,19 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
     const backupSaved = Boolean(resultData.backup_saved);
 
     assistantMsg.content =
-      `✅ **${isWord ? "Documento Word (.docx)" : "Presentación PowerPoint (.pptx)"} generado con éxito.**\n\n` +
+      `✅ **${docLabel} generado con éxito.**\n\n` +
       `- **Tema:** ${cleanTopic}\n` +
-      (template ? `- **Plantilla aplicada:** \`${template.replace(/\.[^.]+$/, "")}\`\n` : "") +
+      (template && !isExcel ? `- **Plantilla aplicada:** \`${template.replace(/\.[^.]+$/, "")}\`\n` : "") +
       (backupSaved ? `- **Copia de seguridad:** Guardada en la carpeta \`/archivos\`\n` : "");
 
-    assistantMsg.downloadInfo = { url: downloadUrl, filename: finalFilename, isWord };
+    assistantMsg.downloadInfo = {
+      url: downloadUrl,
+      filename: finalFilename,
+      filePath: storedFilePath || finalFilename,
+      format: isWord ? "docx" : isExcel ? "xlsx" : "pptx",
+      isWord,
+      isExcel
+    };
     if (assistantRow.isConnected) {
       markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
       markdownContainer.insertAdjacentHTML("afterend", buildDownloadCardHtml(assistantMsg.downloadInfo));
@@ -3430,7 +3538,10 @@ function sanitizeConversation(c) {
       if (m.downloadInfo && typeof m.downloadInfo === "object" && typeof m.downloadInfo.filename === "string") {
         clean.downloadInfo = {
           filename: m.downloadInfo.filename,
+          filePath: typeof m.downloadInfo.filePath === "string" ? m.downloadInfo.filePath : m.downloadInfo.filename,
+          format: typeof m.downloadInfo.format === "string" ? m.downloadInfo.format : undefined,
           isWord: Boolean(m.downloadInfo.isWord),
+          isExcel: Boolean(m.downloadInfo.isExcel),
           url: isSafeUrl(m.downloadInfo.url) ? m.downloadInfo.url : ""
         };
       }
@@ -3606,4 +3717,1124 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+/* ==========================================================================
+   EXCEL NATIVO, VISOR & MINI-EDITOR OFFICE Y TARGETED PATCHING
+   ========================================================================== */
+
+function getTauriInvoke() {
+  return window.__TAURI__?.core?.invoke || window.__TAURI__?.tauri?.invoke || null;
+}
+
+async function callOfficeBridgeApi(endpoint, httpPayload, tauriCommand, tauriArgs, signal) {
+  let networkError = null;
+  try {
+    const resp = await fetch(`${API_BASE}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(httpPayload),
+      signal
+    });
+    if (!resp.ok) {
+      const errBody = await resp.json().catch(() => ({}));
+      const error = new Error(errBody.detail || errBody.error || `Error HTTP ${resp.status}`);
+      error.httpStatus = resp.status;
+      error.detail = errBody.detail || errBody.error;
+      throw error;
+    }
+    return await resp.json();
+  } catch (err) {
+    if (err.name === "AbortError" || err.httpStatus) throw err;
+    networkError = err;
+  }
+
+  const invoke = getTauriInvoke();
+  if (invoke && tauriCommand) {
+    return await invoke(tauriCommand, tauriArgs || {});
+  }
+  throw networkError || new Error("No se pudo conectar al servicio Office.");
+}
+
+async function callLlmSingleTurn(prompt, systemPrompt, signal) {
+  const effectiveSystem = systemPrompt || state.params.systemPrompt || "";
+  if (state.params.engine === "ollama") {
+    const endpoint = getOllamaEndpoint();
+    const messages = [];
+    if (effectiveSystem) messages.push({ role: "system", content: effectiveSystem });
+    messages.push({ role: "user", content: prompt });
+
+    const resp = await fetch(`${endpoint}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        model: state.params.model,
+        messages,
+        stream: false,
+        options: {
+          temperature: Math.min(state.params.temperature, 0.4),
+          top_p: state.params.topP,
+          top_k: state.params.topK,
+          repeat_penalty: state.params.repeatPenalty,
+          num_ctx: state.params.numCtx
+        }
+      })
+    });
+    if (!resp.ok) {
+      const error = new Error(`Ollama respondió con estado ${resp.status}`);
+      error.httpStatus = resp.status;
+      throw error;
+    }
+    const data = await resp.json();
+    if (data?.error) throw new Error(String(data.error));
+    return data?.message?.content || data?.response || "";
+  }
+
+  const payload = {
+    message: prompt,
+    model: state.params.model,
+    modo: state.params.mode || "local",
+    api_key: state.params.mode === "online" ? state.params.apiKey : undefined,
+    direct: true,
+    ...buildInferenceOptionsPayload(),
+    system_prompt: effectiveSystem || undefined
+  };
+
+  try {
+    const resp = await fetch(`${API_BASE}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(payload)
+    });
+    if (!resp.ok) {
+      const errBody = await resp.json().catch(() => ({}));
+      const error = new Error(errBody.detail || errBody.error || `Error HTTP ${resp.status}`);
+      error.httpStatus = resp.status;
+      error.detail = errBody.detail || errBody.error;
+      throw error;
+    }
+    const data = await resp.json();
+    return data.response || "";
+  } catch (err) {
+    if (err.name === "AbortError" || err.httpStatus) throw err;
+    const invoke = getTauriInvoke();
+    if (invoke) {
+      return await invoke("chat", {
+        prompt,
+        model: state.params.model,
+        systemPrompt: effectiveSystem || null,
+        temperature: Math.min(state.params.temperature, 0.4)
+      });
+    }
+    throw err;
+  }
+}
+
+function extractJsonObjectFromText(rawText) {
+  const cleaned = String(rawText || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
+
+  const candidates = [];
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    candidates.push(fenceMatch[1].trim());
+  }
+  candidates.push(cleaned);
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch (_) {}
+  }
+
+  const firstBrace = cleaned.indexOf("{");
+  if (firstBrace !== -1) {
+    let depth = 0;
+    let inString = false;
+    let escapeNext = false;
+    for (let i = firstBrace; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (escapeNext) {
+        escapeNext = false;
+        continue;
+      }
+      if (ch === "\\" && inString) {
+        escapeNext = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (!inString) {
+        if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            const slice = cleaned.slice(firstBrace, i + 1);
+            try {
+              const parsed = JSON.parse(slice);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                return parsed;
+              }
+            } catch (_) {}
+            break;
+          }
+        }
+      }
+    }
+  }
+  throw new Error("La respuesta del modelo no contiene un objeto JSON válido.");
+}
+
+async function buildXlsxSnapshotFromPrompt(topic, sourceContent, signal) {
+  try {
+    const directParsed = JSON.parse(topic);
+    if (directParsed && Array.isArray(directParsed.sheets)) {
+      return normalizeXlsxSnapshot(directParsed, topic);
+    }
+  } catch (_) {}
+
+  const systemPrompt =
+    "Eres un generador experto de libros Excel (.xlsx) en JSON. " +
+    "Devuelve ÚNICAMENTE un objeto JSON válido (sin texto adicional) con el esquema exacto:\n" +
+    '{"title":"Título","sheets":[{"id":"sheet_0","name":"Hoja1","headers":["Col A","Col B","Total"],"rows":[["Item",10,"=B2*2"]],"formulas":{"C2":"=B2*2"}}]}\n' +
+    "Usa números JSON para valores numéricos, fórmulas reales de Excel empezando por '=' y nombres de hoja de máximo 31 caracteres.";
+
+  const userPrompt = [
+    `Genera la estructura JSON de un libro Excel (.xlsx) para: ${topic}`,
+    sourceContent ? `Datos de referencia:\n${sourceContent}` : ""
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const rawReply = await callLlmSingleTurn(userPrompt, systemPrompt, signal);
+  const parsed = extractJsonObjectFromText(rawReply);
+  return normalizeXlsxSnapshot(parsed, topic);
+}
+
+function normalizeXlsxSnapshot(raw, fallbackTitle) {
+  const sheetsRaw = Array.isArray(raw.sheets) && raw.sheets.length > 0
+    ? raw.sheets
+    : [{
+        id: "sheet_0",
+        name: "Resumen",
+        headers: ["Concepto", "Valor"],
+        rows: [[fallbackTitle || "Dato", 0]],
+        formulas: null
+      }];
+
+  const sheets = sheetsRaw.map((s, idx) => {
+    const headers = Array.isArray(s.headers) ? s.headers.map((h) => String(h ?? "")) : [];
+    const rows = Array.isArray(s.rows)
+      ? s.rows.map((r) => (Array.isArray(r) ? r : [r]))
+      : [];
+    const formulas =
+      s.formulas && typeof s.formulas === "object" && !Array.isArray(s.formulas)
+        ? s.formulas
+        : null;
+    return {
+      id: typeof s.id === "string" && s.id.trim() ? s.id.trim() : `sheet_${idx}`,
+      name: String(s.name || `Hoja${idx + 1}`).slice(0, 31),
+      headers,
+      rows,
+      formulas
+    };
+  });
+
+  return {
+    title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : fallbackTitle,
+    sheets
+  };
+}
+
+function getOfficeTargetSchemaHint(format, elementData) {
+  if (format === "pptx") {
+    return '{"title": "...", "body": "...", "notes": "...", "image_path": null, "image_position": "right"}';
+  }
+  if (format === "xlsx") {
+    return '{"name": "...", "headers": ["..."], "rows": [["..."]], "formulas": {"C2": "=B2*1.16"}}';
+  }
+  const kind = elementData?.kind || "paragraph";
+  return `{"kind": "${kind}", "text": "...", "level": 1, "items": ["..."], "rows": [["..."]], "image_path": null, "caption": "..."}`;
+}
+
+async function handleOfficeTargetPatch(rawText, targets, extraSourceText, chat) {
+  const target = targets[0];
+  const assistantMsg = {
+    role: "assistant",
+    content: `Aplicando edición dirigida sobre **${target.label}** (\`${target.targetId}\`)...`
+  };
+  chat.messages.push(assistantMsg);
+  const assistantRow = appendMessageToDom("assistant", assistantMsg.content, chat.messages.length - 1, true);
+  const markdownContainer = assistantRow.querySelector(".markdown-body");
+  const avatarEl = assistantRow.querySelector(".assistant-avatar");
+
+  const controller = new AbortController();
+  state.abortController = controller;
+  const signal = controller.signal;
+
+  try {
+    const schemaHint = getOfficeTargetSchemaHint(target.format, target.elementData);
+    const systemPrompt =
+      `Eres un editor preciso de documentos Office (${(target.format || "").toUpperCase()}). ` +
+      `Debes actualizar ÚNICAMENTE el elemento "${target.targetId}" siguiendo la instrucción del usuario. ` +
+      `Devuelve ÚNICAMENTE un objeto JSON válido con los campos actualizados de ese único elemento (sin texto ni explicaciones fuera del JSON). ` +
+      `Esquema de referencia: ${schemaHint}`;
+
+    const prompt = [
+      `Archivo: ${target.filePath}`,
+      `Elemento objetivo (${target.label}, id="${target.targetId}"):`,
+      JSON.stringify(target.elementData, null, 2),
+      `Instrucción de cambio: ${rawText || "Mejora y refina el contenido manteniendo su estructura."}`,
+      extraSourceText ? `Contexto adicional:\n${extraSourceText}` : ""
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const llmReply = await callLlmSingleTurn(prompt, systemPrompt, signal);
+    const patchObj = extractJsonObjectFromText(llmReply);
+    delete patchObj.id;
+
+    const patchResult = await callOfficeBridgeApi(
+      "/office/patch",
+      { path: target.filePath, target_id: target.targetId, patch: patchObj },
+      "patch_office_element",
+      { path: target.filePath, targetId: target.targetId, patch: patchObj },
+      signal
+    );
+
+    const updatedSnapshot = patchResult.snapshot || null;
+    const storedPath = patchResult.file_path || patchResult.path || target.filePath;
+    const filename =
+      patchResult.filename || storedPath.split(/[\\/]/).pop() || target.filePath;
+    const rawDownloadUrl =
+      patchResult.download_url || `/files/download/${encodeURIComponent(filename)}`;
+    const downloadUrl =
+      rawDownloadUrl.startsWith("/") && API_BASE
+        ? `${API_BASE}${rawDownloadUrl}`
+        : rawDownloadUrl;
+
+    if (
+      updatedSnapshot &&
+      state.viewer.filePath &&
+      (state.viewer.filePath === target.filePath ||
+        state.viewer.filePath === storedPath ||
+        state.viewer.filePath.split(/[\\/]/).pop() === filename)
+    ) {
+      state.viewer.snapshot = updatedSnapshot;
+      state.viewer.filePath = storedPath;
+      renderOfficeViewerBody();
+      if (dom.officeViewerStatus) {
+        dom.officeViewerStatus.textContent = `Parcheado ${target.targetId}`;
+      }
+    }
+
+    assistantMsg.content =
+      `✅ **Elemento \`${target.targetId}\` actualizado sin regenerar el resto del documento.**\n\n` +
+      `- **Objetivo:** ${target.label}\n` +
+      `- **Archivo:** \`${filename}\`\n\n` +
+      `\`\`\`json\n${JSON.stringify(patchObj, null, 2)}\n\`\`\``;
+
+    assistantMsg.downloadInfo = {
+      url: downloadUrl,
+      filename,
+      filePath: storedPath,
+      format: target.format,
+      isWord: target.format === "docx",
+      isExcel: target.format === "xlsx"
+    };
+
+    if (assistantRow.isConnected) {
+      markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
+      markdownContainer.insertAdjacentHTML("afterend", buildDownloadCardHtml(assistantMsg.downloadInfo));
+      bindCodeBlockCopyButtons(assistantRow);
+    }
+    showToast(`Elemento ${target.targetId} actualizado.`, "success");
+  } catch (err) {
+    if (err.name === "AbortError") {
+      assistantMsg.content += "\n\n*[Edición cancelada por el usuario]*";
+    } else {
+      const msg = err.detail || err.message || "Error aplicando parche al documento.";
+      assistantMsg.content = `❌ **No se pudo aplicar el parche a \`${target.targetId}\`:** ${msg}`;
+      if (assistantRow.isConnected) showToast(msg, "error");
+    }
+    if (assistantRow.isConnected) {
+      markdownContainer.innerHTML = renderMarkdown(assistantMsg.content);
+    }
+  } finally {
+    if (state.abortController === controller) {
+      state.abortController = null;
+      setGeneratingState(false);
+    }
+    if (assistantRow.isConnected) {
+      avatarEl.classList.remove("assistant-Avatar-pulse");
+    }
+    saveStateToStorage();
+    if (assistantRow.isConnected && isNearBottom()) {
+      scrollToBottom();
+    }
+  }
+}
+
+function initOfficeViewerEvents() {
+  if (dom.btnOfficeViewer) {
+    dom.btnOfficeViewer.addEventListener("click", () => openOfficeViewer());
+  }
+  if (dom.closeOfficeViewerModal) {
+    dom.closeOfficeViewerModal.addEventListener("click", closeOfficeViewer);
+  }
+  if (dom.officeViewerBackdrop) {
+    dom.officeViewerBackdrop.addEventListener("click", (e) => {
+      if (e.target === dom.officeViewerBackdrop) closeOfficeViewer();
+    });
+  }
+  if (dom.btnViewerLoad) {
+    dom.btnViewerLoad.addEventListener("click", () => {
+      const targetPath = (dom.officeViewerPathInput?.value || "").trim();
+      if (!targetPath) {
+        showToast("Ingresa una ruta o nombre de archivo (.docx, .pptx, .xlsx).", "warning");
+        return;
+      }
+      inspectOfficeFileInViewer(targetPath);
+    });
+  }
+  if (dom.officeViewerPathInput) {
+    dom.officeViewerPathInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        dom.btnViewerLoad?.click();
+      }
+    });
+  }
+  if (dom.btnViewerSave) {
+    dom.btnViewerSave.addEventListener("click", saveActiveViewerSnapshot);
+  }
+  if (dom.officeViewerImageInput) {
+    dom.officeViewerImageInput.addEventListener("change", handleViewerImageSelected);
+  }
+  if (dom.messagesList) {
+    dom.messagesList.addEventListener("click", (e) => {
+      const openBtn = e.target.closest(".viewer-open-btn");
+      if (openBtn) {
+        const filePath = openBtn.getAttribute("data-file-path") || "";
+        if (filePath) openOfficeViewer(filePath);
+      }
+    });
+  }
+}
+
+function openOfficeViewer(filePath = "") {
+  if (!dom.officeViewerBackdrop) return;
+  openModal(dom.officeViewerBackdrop, dom.officeViewerPathInput || dom.closeOfficeViewerModal);
+  if (filePath) {
+    if (dom.officeViewerPathInput) dom.officeViewerPathInput.value = filePath;
+    inspectOfficeFileInViewer(filePath);
+  } else if (state.viewer.snapshot) {
+    renderOfficeViewerBody();
+  }
+}
+
+function closeOfficeViewer() {
+  if (!dom.officeViewerBackdrop) return;
+  closeModal(dom.officeViewerBackdrop);
+}
+
+async function inspectOfficeFileInViewer(filePath) {
+  if (!filePath || state.viewer.isLoading) return;
+  state.viewer.isLoading = true;
+  if (dom.officeViewerStatus) dom.officeViewerStatus.textContent = "Inspeccionando...";
+  if (dom.btnViewerSave) dom.btnViewerSave.disabled = true;
+  if (dom.officeViewerBody) {
+    dom.officeViewerBody.innerHTML =
+      '<div class="office-viewer-empty">Cargando estructura del documento...</div>';
+  }
+
+  try {
+    const resp = await callOfficeBridgeApi(
+      "/office/inspect",
+      { path: filePath, file_path: filePath },
+      "inspect_office_file",
+      { path: filePath }
+    );
+    const snapshot = resp?.snapshot ? resp.snapshot : resp;
+    if (!snapshot || !snapshot.format) {
+      throw new Error("Respuesta de inspección inválida.");
+    }
+    state.viewer.filePath = filePath;
+    state.viewer.snapshot = snapshot;
+    state.viewer.activeSheetIndex = 0;
+
+    if (dom.officeViewerFormatBadge) {
+      dom.officeViewerFormatBadge.textContent = snapshot.format.toUpperCase();
+    }
+    if (dom.officeViewerTitle) {
+      dom.officeViewerTitle.textContent = snapshot.title || filePath.split(/[\\/]/).pop();
+    }
+    if (dom.officeViewerStatus) {
+      dom.officeViewerStatus.textContent = "Cargado";
+    }
+    if (dom.btnViewerSave) {
+      dom.btnViewerSave.disabled = false;
+    }
+    renderOfficeViewerBody();
+  } catch (err) {
+    if (dom.officeViewerStatus) dom.officeViewerStatus.textContent = "Error";
+    if (dom.officeViewerBody) {
+      dom.officeViewerBody.innerHTML = `<div class="office-viewer-empty">❌ ${escapeHtml(err.detail || err.message || "No se pudo inspeccionar el archivo.")}</div>`;
+    }
+    showToast(err.detail || err.message || "Error al inspeccionar el archivo.", "error");
+  } finally {
+    state.viewer.isLoading = false;
+  }
+}
+
+async function saveActiveViewerSnapshot() {
+  const snap = state.viewer.snapshot;
+  const outputPath = (dom.officeViewerPathInput?.value || state.viewer.filePath || "").trim();
+  if (!snap || !outputPath || state.viewer.isSaving) return;
+
+  state.viewer.isSaving = true;
+  if (dom.btnViewerSave) dom.btnViewerSave.disabled = true;
+  if (dom.officeViewerStatus) dom.officeViewerStatus.textContent = "Guardando...";
+
+  try {
+    const resp = await callOfficeBridgeApi(
+      "/office/save",
+      { output_path: outputPath, snapshot: snap },
+      "save_office_snapshot",
+      { outputPath, snapshot: snap }
+    );
+    state.viewer.filePath = resp.file_path || resp.path || outputPath;
+    if (dom.officeViewerPathInput) dom.officeViewerPathInput.value = state.viewer.filePath;
+    if (dom.officeViewerStatus) dom.officeViewerStatus.textContent = "Guardado ✓";
+    showToast("Documento guardado correctamente.", "success");
+  } catch (err) {
+    if (dom.officeViewerStatus) dom.officeViewerStatus.textContent = "Error al guardar";
+    showToast(err.detail || err.message || "No se pudo guardar el documento.", "error");
+  } finally {
+    state.viewer.isSaving = false;
+    if (dom.btnViewerSave) dom.btnViewerSave.disabled = false;
+  }
+}
+
+function resolvePreviewImageUrl(imagePath) {
+  if (!imagePath) return "";
+  const raw = String(imagePath).trim();
+  if (!raw) return "";
+  if (
+    raw.startsWith("blob:") ||
+    raw.startsWith("data:") ||
+    raw.startsWith("http://") ||
+    raw.startsWith("https://") ||
+    raw.startsWith("/office/preview-asset/")
+  ) {
+    return raw;
+  }
+  const basename = raw.split(/[\\/]/).pop();
+  if (!basename) return "";
+  return `${API_BASE}/office/preview-asset/${encodeURIComponent(basename)}`;
+}
+
+function colIndexToExcelLetters(colIdx) {
+  let n = colIdx + 1;
+  let letters = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
+}
+
+function addOfficeTargetToContext(targetId) {
+  const snap = state.viewer.snapshot;
+  if (!snap || !state.viewer.filePath) return;
+
+  let elementData = null;
+  let label = targetId;
+
+  if (snap.format === "pptx") {
+    const idx = (snap.slides || []).findIndex((s) => s.id === targetId);
+    if (idx !== -1) {
+      elementData = JSON.parse(JSON.stringify(snap.slides[idx]));
+      label = `Slide ${idx + 1}: ${elementData.title || targetId}`;
+    }
+  } else if (snap.format === "docx") {
+    const idx = (snap.blocks || []).findIndex((b) => b.id === targetId);
+    if (idx !== -1) {
+      elementData = JSON.parse(JSON.stringify(snap.blocks[idx]));
+      const snippet = (elementData.text || elementData.caption || targetId).slice(0, 28);
+      label = `Docx (${elementData.kind}): ${snippet}`;
+    }
+  } else if (snap.format === "xlsx") {
+    const idx = (snap.sheets || []).findIndex((s) => s.id === targetId);
+    if (idx !== -1) {
+      elementData = JSON.parse(JSON.stringify(snap.sheets[idx]));
+      label = `Hoja: ${elementData.name || targetId}`;
+    }
+  }
+
+  if (!elementData) return;
+
+  state.attachments = state.attachments.filter(
+    (a) => !(a.kind === "office-target" && a.filePath === state.viewer.filePath && a.targetId === targetId)
+  );
+  state.attachments.push({
+    kind: "office-target",
+    name: label,
+    uploading: false,
+    filePath: state.viewer.filePath,
+    format: snap.format,
+    targetId,
+    label,
+    elementData
+  });
+  renderAttachmentChips();
+  updateSendButtonState();
+  closeOfficeViewer();
+  if (dom.promptInput) dom.promptInput.focus();
+  showToast(`"${label}" agregado al contexto del chat.`, "success");
+}
+
+function triggerViewerImagePicker(kind, index) {
+  state.viewer.pendingImageTarget = { kind, index };
+  if (dom.officeViewerImageInput) {
+    dom.officeViewerImageInput.value = "";
+    dom.officeViewerImageInput.click();
+  }
+}
+
+async function handleViewerImageSelected(e) {
+  const file = e.target.files?.[0];
+  const pending = state.viewer.pendingImageTarget;
+  state.viewer.pendingImageTarget = null;
+  if (!file || !pending || !state.viewer.snapshot) return;
+
+  if (file.size > 15 * 1024 * 1024) {
+    showToast("La imagen excede el máximo de 15 MB.", "error");
+    return;
+  }
+
+  try {
+    let savedPath = "";
+    const base64Data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Error leyendo imagen local."));
+      reader.readAsDataURL(file);
+    });
+
+    const uploadResp = await fetch(`${API_BASE}/office/upload-asset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, data_base64: base64Data })
+    }).catch(() => null);
+
+    if (uploadResp && uploadResp.ok) {
+      const data = await uploadResp.json();
+      savedPath = data.path || "";
+    } else {
+      const formData = new FormData();
+      formData.append("file", file);
+      const fallbackResp = await fetch(`${API_BASE}/files/upload`, {
+        method: "POST",
+        body: formData
+      });
+      if (!fallbackResp.ok) {
+        throw new Error("No se pudo subir la imagen seleccionada.");
+      }
+      const fallbackData = await fallbackResp.json();
+      savedPath = fallbackData.stored_path || "";
+    }
+
+    if (!savedPath) throw new Error("No se recibió la ruta de la imagen.");
+
+    if (pending.kind === "pptx" && state.viewer.snapshot.slides?.[pending.index]) {
+      state.viewer.snapshot.slides[pending.index].image_path = savedPath;
+      if (!state.viewer.snapshot.slides[pending.index].image_position) {
+        state.viewer.snapshot.slides[pending.index].image_position = "right";
+      }
+    } else if (pending.kind === "docx" && state.viewer.snapshot.blocks?.[pending.index]) {
+      state.viewer.snapshot.blocks[pending.index].image_path = savedPath;
+    }
+    renderOfficeViewerBody();
+    showToast(`Imagen "${file.name}" asignada.`, "success");
+  } catch (err) {
+    showToast(err.message || "Error cargando imagen.", "error");
+  }
+}
+
+function renderOfficeViewerBody() {
+  const container = dom.officeViewerBody;
+  const snap = state.viewer.snapshot;
+  if (!container) return;
+
+  if (!snap) {
+    container.innerHTML =
+      '<div class="office-viewer-empty">Sin documento cargado.</div>';
+    return;
+  }
+
+  container.innerHTML = "";
+
+  const metaBar = document.createElement("div");
+  metaBar.className = "office-viewer-doc-meta";
+  metaBar.innerHTML = `<span class="format-label">Título del documento:</span>`;
+  const titleInput = document.createElement("input");
+  titleInput.type = "text";
+  titleInput.className = "text-input";
+  titleInput.value = snap.title || "";
+  titleInput.addEventListener("input", (ev) => {
+    snap.title = ev.target.value;
+    if (dom.officeViewerTitle) dom.officeViewerTitle.textContent = snap.title || "Documento";
+  });
+  metaBar.appendChild(titleInput);
+  container.appendChild(metaBar);
+
+  if (snap.format === "pptx") {
+    renderPptxViewerEditor(container, snap);
+  } else if (snap.format === "docx") {
+    renderDocxViewerEditor(container, snap);
+  } else if (snap.format === "xlsx") {
+    renderXlsxViewerEditor(container, snap);
+  }
+}
+
+function renderPptxViewerEditor(container, snap) {
+  const list = document.createElement("div");
+  list.className = "pptx-deck-list";
+  const slides = Array.isArray(snap.slides) ? snap.slides : (snap.slides = []);
+
+  slides.forEach((slide, idx) => {
+    const card = document.createElement("div");
+    card.className = "pptx-slide-card";
+
+    const header = document.createElement("div");
+    header.className = "pptx-slide-header";
+    header.innerHTML = `<span class="pptx-slide-badge">Slide ${idx + 1} • ${escapeHtml(slide.id)}</span>`;
+    const addCtxBtn = document.createElement("button");
+    addCtxBtn.type = "button";
+    addCtxBtn.className = "btn-add-context";
+    addCtxBtn.textContent = "Agregar al contexto";
+    addCtxBtn.addEventListener("click", () => addOfficeTargetToContext(slide.id));
+    header.appendChild(addCtxBtn);
+    card.appendChild(header);
+
+    const canvas = document.createElement("div");
+    canvas.className = "pptx-slide-canvas";
+
+    const slideTitleInput = document.createElement("input");
+    slideTitleInput.type = "text";
+    slideTitleInput.className = "text-input pptx-slide-title-input";
+    slideTitleInput.placeholder = "Título de la diapositiva";
+    slideTitleInput.value = slide.title || "";
+    slideTitleInput.addEventListener("input", (e) => {
+      slide.title = e.target.value;
+    });
+    canvas.appendChild(slideTitleInput);
+
+    const bodyArea = document.createElement("textarea");
+    bodyArea.className = "text-input pptx-slide-body-input";
+    bodyArea.placeholder = "Contenido de la diapositiva...";
+    bodyArea.value = slide.body || "";
+    bodyArea.addEventListener("input", (e) => {
+      slide.body = e.target.value;
+    });
+    canvas.appendChild(bodyArea);
+
+    const mediaPane = document.createElement("div");
+    mediaPane.className = "pptx-slide-media-pane";
+    const previewUrl = resolvePreviewImageUrl(slide.image_path);
+    if (previewUrl) {
+      const img = document.createElement("img");
+      img.className = "office-preview-img";
+      img.src = previewUrl;
+      img.alt = `Imagen Slide ${idx + 1}`;
+      img.onerror = () => {
+        img.style.display = "none";
+      };
+      mediaPane.appendChild(img);
+    } else {
+      const placeholder = document.createElement("div");
+      placeholder.style.cssText = "font-size:12px;color:var(--text-muted);margin:auto;text-align:center;";
+      placeholder.textContent = "Sin imagen adjunta";
+      mediaPane.appendChild(placeholder);
+    }
+
+    const imgControls = document.createElement("div");
+    imgControls.className = "office-image-controls";
+
+    const pickBtn = document.createElement("button");
+    pickBtn.type = "button";
+    pickBtn.className = "office-mini-btn";
+    pickBtn.textContent = "Elegir imagen";
+    pickBtn.addEventListener("click", () => triggerViewerImagePicker("pptx", idx));
+    imgControls.appendChild(pickBtn);
+
+    if (slide.image_path) {
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "office-mini-btn";
+      clearBtn.textContent = "Quitar";
+      clearBtn.addEventListener("click", () => {
+        slide.image_path = null;
+        renderOfficeViewerBody();
+      });
+      imgControls.appendChild(clearBtn);
+    }
+
+    const posSelect = document.createElement("select");
+    posSelect.className = "format-select";
+    ["right", "left", "center"].forEach((pos) => {
+      const opt = document.createElement("option");
+      opt.value = pos;
+      opt.textContent = pos;
+      if ((slide.image_position || "right") === pos) opt.selected = true;
+      posSelect.appendChild(opt);
+    });
+    posSelect.addEventListener("change", (e) => {
+      slide.image_position = e.target.value;
+    });
+    imgControls.appendChild(posSelect);
+    mediaPane.appendChild(imgControls);
+    canvas.appendChild(mediaPane);
+    card.appendChild(canvas);
+
+    const notesRow = document.createElement("div");
+    notesRow.className = "pptx-slide-notes-row";
+    notesRow.innerHTML = `<label>Notas del presentador</label>`;
+    const notesArea = document.createElement("textarea");
+    notesArea.className = "text-input";
+    notesArea.rows = 2;
+    notesArea.placeholder = "Notas opcionales...";
+    notesArea.value = slide.notes || "";
+    notesArea.addEventListener("input", (e) => {
+      slide.notes = e.target.value || null;
+    });
+    notesRow.appendChild(notesArea);
+    card.appendChild(notesRow);
+
+    list.appendChild(card);
+  });
+
+  container.appendChild(list);
+}
+
+function renderDocxViewerEditor(container, snap) {
+  const list = document.createElement("div");
+  list.className = "docx-blocks-list";
+  const blocks = Array.isArray(snap.blocks) ? snap.blocks : (snap.blocks = []);
+
+  blocks.forEach((blk, idx) => {
+    const card = document.createElement("div");
+    card.className = "docx-block-card";
+
+    const header = document.createElement("div");
+    header.className = "docx-block-header";
+    header.innerHTML = `
+      <div class="docx-block-meta">
+        <span class="docx-kind-badge">${escapeHtml(blk.kind || "paragraph")}</span>
+        <span class="pptx-slide-badge">${escapeHtml(blk.id)}</span>
+      </div>
+    `;
+    const addCtxBtn = document.createElement("button");
+    addCtxBtn.type = "button";
+    addCtxBtn.className = "btn-add-context";
+    addCtxBtn.textContent = "Agregar al contexto";
+    addCtxBtn.addEventListener("click", () => addOfficeTargetToContext(blk.id));
+    header.appendChild(addCtxBtn);
+    card.appendChild(header);
+
+    if (blk.kind === "heading") {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;align-items:center;";
+      const lvl = document.createElement("select");
+      lvl.className = "format-select";
+      [1, 2, 3, 4].forEach((n) => {
+        const opt = document.createElement("option");
+        opt.value = String(n);
+        opt.textContent = `H${n}`;
+        if (Number(blk.level || 1) === n) opt.selected = true;
+        lvl.appendChild(opt);
+      });
+      lvl.addEventListener("change", (e) => {
+        blk.level = parseInt(e.target.value, 10) || 1;
+      });
+      const txt = document.createElement("input");
+      txt.type = "text";
+      txt.className = "text-input";
+      txt.value = blk.text || "";
+      txt.addEventListener("input", (e) => {
+        blk.text = e.target.value;
+      });
+      row.appendChild(lvl);
+      row.appendChild(txt);
+      card.appendChild(row);
+    } else if (blk.kind === "bullets") {
+      const area = document.createElement("textarea");
+      area.className = "text-input";
+      area.rows = Math.max(3, (blk.items || []).length);
+      area.placeholder = "Un elemento por línea...";
+      area.value = (blk.items || []).join("\n");
+      area.addEventListener("input", (e) => {
+        blk.items = e.target.value.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      });
+      card.appendChild(area);
+    } else if (blk.kind === "table") {
+      const table = document.createElement("table");
+      table.className = "docx-table-editor";
+      const rows = Array.isArray(blk.rows) ? blk.rows : (blk.rows = [[""]]);
+      rows.forEach((rowArr, rIdx) => {
+        const tr = document.createElement("tr");
+        rowArr.forEach((cellVal, cIdx) => {
+          const td = document.createElement("td");
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.value = String(cellVal ?? "");
+          inp.addEventListener("input", (e) => {
+            blk.rows[rIdx][cIdx] = e.target.value;
+          });
+          td.appendChild(inp);
+          tr.appendChild(td);
+        });
+        table.appendChild(tr);
+      });
+      card.appendChild(table);
+    } else if (blk.kind === "image") {
+      const previewUrl = resolvePreviewImageUrl(blk.image_path);
+      if (previewUrl) {
+        const img = document.createElement("img");
+        img.className = "office-preview-img";
+        img.src = previewUrl;
+        img.alt = blk.caption || `Imagen ${idx + 1}`;
+        img.onerror = () => {
+          img.style.display = "none";
+        };
+        card.appendChild(img);
+      }
+      const controls = document.createElement("div");
+      controls.className = "office-image-controls";
+      const pickBtn = document.createElement("button");
+      pickBtn.type = "button";
+      pickBtn.className = "office-mini-btn";
+      pickBtn.textContent = "Elegir imagen";
+      pickBtn.addEventListener("click", () => triggerViewerImagePicker("docx", idx));
+      controls.appendChild(pickBtn);
+      card.appendChild(controls);
+
+      const capInput = document.createElement("input");
+      capInput.type = "text";
+      capInput.className = "text-input";
+      capInput.placeholder = "Pie de imagen (caption)...";
+      capInput.value = blk.caption || "";
+      capInput.addEventListener("input", (e) => {
+        blk.caption = e.target.value || null;
+      });
+      card.appendChild(capInput);
+    } else {
+      const area = document.createElement("textarea");
+      area.className = "text-input";
+      area.rows = 3;
+      area.value = blk.text || "";
+      area.addEventListener("input", (e) => {
+        blk.text = e.target.value;
+      });
+      card.appendChild(area);
+    }
+
+    list.appendChild(card);
+  });
+
+  container.appendChild(list);
+}
+
+function renderXlsxViewerEditor(container, snap) {
+  const wrap = document.createElement("div");
+  wrap.className = "xlsx-viewer-container";
+
+  const sheets = Array.isArray(snap.sheets) && snap.sheets.length > 0
+    ? snap.sheets
+    : (snap.sheets = [{ id: "sheet_0", name: "Hoja1", headers: ["A", "B"], rows: [["", ""]], formulas: null }]);
+  if (state.viewer.activeSheetIndex >= sheets.length) {
+    state.viewer.activeSheetIndex = 0;
+  }
+
+  const tabsBar = document.createElement("div");
+  tabsBar.className = "xlsx-sheet-tabs";
+  sheets.forEach((sh, idx) => {
+    const tabBtn = document.createElement("button");
+    tabBtn.type = "button";
+    tabBtn.className = `xlsx-sheet-tab ${idx === state.viewer.activeSheetIndex ? "active" : ""}`;
+    tabBtn.textContent = sh.name || `Hoja${idx + 1}`;
+    tabBtn.addEventListener("click", () => {
+      state.viewer.activeSheetIndex = idx;
+      renderOfficeViewerBody();
+    });
+    tabsBar.appendChild(tabBtn);
+  });
+
+  const addSheetBtn = document.createElement("button");
+  addSheetBtn.type = "button";
+  addSheetBtn.className = "office-mini-btn";
+  addSheetBtn.textContent = "+ Hoja";
+  addSheetBtn.addEventListener("click", () => {
+    const idx = sheets.length;
+    sheets.push({
+      id: `sheet_${idx}`,
+      name: `Hoja${idx + 1}`,
+      headers: ["Columna 1", "Columna 2"],
+      rows: [["", ""]],
+      formulas: null
+    });
+    state.viewer.activeSheetIndex = idx;
+    renderOfficeViewerBody();
+  });
+  tabsBar.appendChild(addSheetBtn);
+  wrap.appendChild(tabsBar);
+
+  const activeSheet = sheets[state.viewer.activeSheetIndex];
+  const headers = Array.isArray(activeSheet.headers) ? activeSheet.headers : (activeSheet.headers = []);
+  const rows = Array.isArray(activeSheet.rows) ? activeSheet.rows : (activeSheet.rows = []);
+  const colCount = Math.max(
+    headers.length,
+    rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+    1
+  );
+  while (headers.length < colCount) headers.push(`Col ${headers.length + 1}`);
+  rows.forEach((r) => {
+    while (r.length < colCount) r.push("");
+  });
+
+  const sheetToolbar = document.createElement("div");
+  sheetToolbar.className = "xlsx-sheet-toolbar";
+  const leftTools = document.createElement("div");
+  leftTools.className = "xlsx-sheet-toolbar-left";
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.className = "text-input";
+  nameInput.style.width = "180px";
+  nameInput.value = activeSheet.name || "";
+  nameInput.addEventListener("input", (e) => {
+    activeSheet.name = e.target.value.slice(0, 31);
+    const activeTab = tabsBar.querySelectorAll(".xlsx-sheet-tab")[state.viewer.activeSheetIndex];
+    if (activeTab) activeTab.textContent = activeSheet.name || `Hoja${state.viewer.activeSheetIndex + 1}`;
+  });
+  leftTools.appendChild(nameInput);
+
+  const addRowBtn = document.createElement("button");
+  addRowBtn.type = "button";
+  addRowBtn.className = "office-mini-btn";
+  addRowBtn.textContent = "+ Fila";
+  addRowBtn.addEventListener("click", () => {
+    rows.push(new Array(colCount).fill(""));
+    renderOfficeViewerBody();
+  });
+  leftTools.appendChild(addRowBtn);
+
+  const addColBtn = document.createElement("button");
+  addColBtn.type = "button";
+  addColBtn.className = "office-mini-btn";
+  addColBtn.textContent = "+ Columna";
+  addColBtn.addEventListener("click", () => {
+    headers.push(`Col ${headers.length + 1}`);
+    rows.forEach((r) => r.push(""));
+    renderOfficeViewerBody();
+  });
+  leftTools.appendChild(addColBtn);
+
+  const rightTools = document.createElement("div");
+  rightTools.className = "xlsx-sheet-toolbar-right";
+  const addCtxBtn = document.createElement("button");
+  addCtxBtn.type = "button";
+  addCtxBtn.className = "btn-add-context";
+  addCtxBtn.textContent = "Agregar al contexto";
+  addCtxBtn.addEventListener("click", () => addOfficeTargetToContext(activeSheet.id));
+  rightTools.appendChild(addCtxBtn);
+
+  sheetToolbar.appendChild(leftTools);
+  sheetToolbar.appendChild(rightTools);
+  wrap.appendChild(sheetToolbar);
+
+  const gridWrap = document.createElement("div");
+  gridWrap.className = "xlsx-grid-wrapper";
+  const table = document.createElement("table");
+  table.className = "xlsx-grid-table";
+
+  const thead = document.createElement("thead");
+  const headTr = document.createElement("tr");
+  const cornerTh = document.createElement("th");
+  cornerTh.className = "xlsx-row-num";
+  cornerTh.textContent = "#";
+  headTr.appendChild(cornerTh);
+
+  headers.forEach((h, cIdx) => {
+    const th = document.createElement("th");
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "xlsx-header-input";
+    inp.value = String(h ?? "");
+    inp.addEventListener("input", (e) => {
+      headers[cIdx] = e.target.value;
+    });
+    th.appendChild(inp);
+    headTr.appendChild(th);
+  });
+  thead.appendChild(headTr);
+  table.appendChild(thead);
+
+  const tbody = document.createElement("tbody");
+  const rowOffset = headers.length > 0 ? 2 : 1;
+  rows.forEach((rowArr, rIdx) => {
+    const tr = document.createElement("tr");
+    const numTd = document.createElement("td");
+    numTd.className = "xlsx-row-num";
+    numTd.textContent = String(rIdx + 1);
+    tr.appendChild(numTd);
+
+    for (let cIdx = 0; cIdx < colCount; cIdx++) {
+      const td = document.createElement("td");
+      const a1 = `${colIndexToExcelLetters(cIdx)}${rIdx + rowOffset}`;
+      const formulaVal = activeSheet.formulas?.[a1];
+      const rawVal = formulaVal !== undefined ? formulaVal : rowArr[cIdx];
+      const inp = document.createElement("input");
+      inp.type = "text";
+      const strVal = rawVal === null || rawVal === undefined ? "" : String(rawVal);
+      inp.className = `xlsx-cell-input ${strVal.startsWith("=") ? "is-formula" : ""}`;
+      inp.value = strVal;
+      inp.title = a1;
+      inp.addEventListener("input", (e) => {
+        const nextStr = e.target.value;
+        const isFormula = nextStr.startsWith("=");
+        inp.classList.toggle("is-formula", isFormula);
+        if (isFormula) {
+          rowArr[cIdx] = nextStr;
+          if (!activeSheet.formulas || typeof activeSheet.formulas !== "object") {
+            activeSheet.formulas = {};
+          }
+          activeSheet.formulas[a1] = nextStr;
+        } else {
+          if (activeSheet.formulas && a1 in activeSheet.formulas) {
+            delete activeSheet.formulas[a1];
+          }
+          const trimmed = nextStr.trim();
+          const num = Number(trimmed);
+          rowArr[cIdx] = trimmed !== "" && Number.isFinite(num) ? num : nextStr;
+        }
+      });
+      td.appendChild(inp);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  gridWrap.appendChild(table);
+  wrap.appendChild(gridWrap);
+  container.appendChild(wrap);
 }

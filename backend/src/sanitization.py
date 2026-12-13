@@ -3,7 +3,6 @@
 Módulo de Sanitización para Kofu v1.5
 Protección contra Path Traversal, caracteres de control y normalización de texto.
 """
-import os
 import re
 from pathlib import Path
 from typing import Optional

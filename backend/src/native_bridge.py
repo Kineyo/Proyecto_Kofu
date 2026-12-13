@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-Bridge nativo C++ (ctypes) para utilidades de alto rendimiento en Kofu.
-Carga libkofu_native.so / kofu_native.dll / libkofu_native.dylib cuando está
-disponible y ofrece fallbacks puros en Python si la librería nativa no existe.
+Bridge nativo Rust (ctypes sobre libkofu_core) para utilidades de alto rendimiento en Kofu.
+Carga libkofu_core.so / kofu_core.dll / libkofu_core.dylib (con fallback a libkofu_native)
+cuando está disponible y ofrece fallbacks puros en Python si la librería nativa no existe.
 """
 import ctypes
 from pathlib import Path
@@ -17,16 +17,16 @@ _WINDOWS_RESERVED_NAMES = {
 }
 
 
-def _platform_lib_name() -> str:
+def _platform_lib_names() -> List[str]:
     if sys.platform == "win32":
-        return "kofu_native.dll"
+        return ["kofu_core.dll", "kofu_native.dll"]
     if sys.platform == "darwin":
-        return "libkofu_native.dylib"
-    return "libkofu_native.so"
+        return ["libkofu_core.dylib", "libkofu_native.dylib"]
+    return ["libkofu_core.so", "libkofu_native.so"]
 
 
 def _candidate_library_paths() -> List[Path]:
-    lib_name = _platform_lib_name()
+    lib_names = _platform_lib_names()
     dirs: List[Path] = []
     try:
         import paths as _paths  # type: ignore
@@ -41,7 +41,10 @@ def _candidate_library_paths() -> List[Path]:
     except ImportError:
         pass
 
-    dirs.append(Path(__file__).resolve().parent.parent.parent / "native")
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    dirs.append(repo_root / "rust" / "target" / "release")
+    dirs.append(repo_root / "rust" / "target" / "debug")
+    dirs.append(repo_root / "native")
 
     unique_paths: List[Path] = []
     seen = set()
@@ -52,7 +55,8 @@ def _candidate_library_paths() -> List[Path]:
             key = str(d)
         if key not in seen:
             seen.add(key)
-            unique_paths.append(d / lib_name)
+            for lib_name in lib_names:
+                unique_paths.append(d / lib_name)
     return unique_paths
 
 

@@ -4,7 +4,6 @@ AIAssistant para Kofu v1.5
 Orquestación central: Razonamiento, ingesta offline de documentos y generación ofimática.
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import json
 import os
 import re
 import tempfile
@@ -17,9 +16,9 @@ from pydantic import BaseModel, Field
 
 from file_processor import FileProcessor
 from knowledge_base import KnowledgeBase
-from office_agent import OfficeAgent, OUTPUT_DIR, ARCHIVOS_DIR, TEMPLATES_DIR
+from office_agent import OfficeAgent, OUTPUT_DIR
 from ollama_client import GenerationCancelledError, NoModelAvailableError
-from paths import CACHE_DIR, PACKAGES_DIR
+from paths import CACHE_DIR, PACKAGES_DIR, TEMPLATES_DIR
 from reasoning import ChainOfThought, HybridReasoningEngine, ReasoningStep, query_external_llm_fallback
 from sanitization import SanitizadorEntrada, TypoCorrector
 

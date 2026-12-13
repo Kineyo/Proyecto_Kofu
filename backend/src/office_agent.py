@@ -16,13 +16,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import zipfile
 
-from paths import BASE_DIR, ARCHIVOS_DIR, OUTPUT_DIR, TEMPLATES_DIR
+from paths import ARCHIVOS_DIR, OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
 
 MAX_TEMPLATE_ZIP_ENTRIES = 1000
 MAX_TEMPLATE_DECOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
 MAX_TEMPLATE_CACHE_ENTRIES = 16
+ALLOWED_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+MAX_IMAGE_BYTES = 15 * 1024 * 1024  # 15 MB
 
 
 def _ensure_dirs():
@@ -329,13 +331,75 @@ class OfficeAgent:
                     run.font.color.rgb = RGBColor(*text_rgb)
 
     @staticmethod
+    def validate_image_path(raw_path: Any) -> Path:
+        """Valida que la ruta de imagen local sea segura, regular, permitida y <= 15 MB."""
+        if raw_path is None or isinstance(raw_path, bool) or not isinstance(raw_path, (str, os.PathLike)):
+            raise ValueError("Invalid image_path: expected a non-empty file path string")
+        path_str = os.fspath(raw_path)
+        if not isinstance(path_str, str) or not path_str.strip():
+            raise ValueError("Invalid image_path: path must not be empty")
+        if "\x00" in path_str:
+            raise ValueError("Invalid image_path: null bytes are not allowed")
+
+        candidate = Path(path_str).expanduser()
+        ext = candidate.suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise ValueError(
+                f"Unsupported image extension '{ext}'. Allowed: {sorted(ALLOWED_IMAGE_EXTENSIONS)}"
+            )
+
+        if not candidate.exists():
+            raise ValueError(f"Image file does not exist: {candidate}")
+        resolved = candidate.resolve()
+        if not resolved.is_file():
+            raise ValueError(f"Image path is not a regular file: {candidate}")
+
+        size = resolved.stat().st_size
+        if size <= 0:
+            raise ValueError(f"Image file is empty: {candidate}")
+        if size > MAX_IMAGE_BYTES:
+            raise ValueError(
+                f"Image file exceeds 15 MB limit ({size} bytes > {MAX_IMAGE_BYTES}): {candidate}"
+            )
+        return resolved
+
+    @staticmethod
+    def _prepare_office_image(img_path: Path) -> Tuple[Any, Optional[Tuple[int, int]]]:
+        """Devuelve fuente compatible con python-docx/python-pptx y dimensiones (w, h) en px."""
+        ext = img_path.suffix.lower()
+        dims: Optional[Tuple[int, int]] = None
+        try:
+            from PIL import Image
+
+            with Image.open(img_path) as im:
+                dims = im.size
+                if ext == ".webp":
+                    buf = io.BytesIO()
+                    converted = im.convert("RGBA") if im.mode in ("P", "LA") else im
+                    converted.save(buf, format="PNG")
+                    buf.seek(0)
+                    return buf, dims
+        except ImportError:
+            if ext == ".webp":
+                raise ValueError("Pillow is required to embed .webp images")
+        except Exception as exc:
+            raise ValueError(f"Invalid or unreadable image file '{img_path}': {exc}") from exc
+
+        return str(img_path), dims
+
+    @staticmethod
     def _resolve_slide_layout(slide_data: Dict[str, Any]) -> int:
         raw = slide_data.get("layout")
         if raw is not None and not isinstance(raw, bool):
             try:
                 return int(raw)
             except (TypeError, ValueError):
-                pass
+                if isinstance(raw, str):
+                    low = raw.strip().lower()
+                    if low in ("title", "cover", "portada"):
+                        return 0
+                    if low in ("content", "title_and_content", "body"):
+                        return 1
         return 0 if slide_data.get("type") == "title" else 1
 
     @staticmethod
@@ -343,6 +407,8 @@ class OfficeAgent:
         raw_body = slide_data.get("text")
         if raw_body is None or raw_body == "":
             raw_body = slide_data.get("content")
+        if raw_body is None or raw_body == "":
+            raw_body = slide_data.get("body")
         if raw_body is None or raw_body == "":
             bullets = slide_data.get("bullets")
             if isinstance(bullets, (list, tuple)):
@@ -355,11 +421,33 @@ class OfficeAgent:
             return "\n".join(f"- {str(b).strip()}" for b in raw_body if str(b).strip())
         return str(raw_body)
 
+    def _resolve_template_source(
+        self,
+        template_path: Any,
+        template_exts: Tuple[str, ...],
+        ext_to: str,
+    ) -> Optional[Any]:
+        if template_path is None:
+            return None
+        if hasattr(template_path, "read"):
+            if hasattr(template_path, "seek"):
+                template_path.seek(0)
+            return template_path
+        path_str = os.fspath(template_path)
+        if not path_str or not os.path.exists(path_str):
+            return None
+        ext = Path(path_str).suffix.lower()
+        if ext in template_exts:
+            converted = self._convert_office_template(path_str, ext, ext_to)
+            if converted is not None:
+                return converted
+        return path_str
+
     def create_powerpoint(
         self,
         output_path: str,
         slides_data: List[Dict[str, Any]],
-        template_path: Optional[str] = None,
+        template_path: Optional[Any] = None,
         theme: str = "professional",
         save_backup: bool = True,
     ) -> Dict[str, Any]:
@@ -372,13 +460,8 @@ class OfficeAgent:
         _ensure_dirs()
         has_template = False
 
-        if template_path and os.path.exists(template_path):
-            ext = Path(template_path).suffix.lower()
-            source: Any = template_path
-            if ext in (".potx", ".potm", ".pptm"):
-                converted = self._convert_office_template(template_path, ext, ".pptx")
-                if converted is not None:
-                    source = converted
+        source = self._resolve_template_source(template_path, (".potx", ".potm", ".pptm"), ".pptx")
+        if source is not None:
             try:
                 presentation = Presentation(source)
                 self._clear_pptx_slides(presentation)
@@ -412,6 +495,8 @@ class OfficeAgent:
                     if idx > 0:
                         item.pop("subtitle", None)
                         item.pop("notes", None)
+                        item.pop("image_path", None)
+                        item.pop("image_position", None)
                     expanded_slides.append(item)
             else:
                 item = dict(s)
@@ -420,6 +505,10 @@ class OfficeAgent:
                 expanded_slides.append(item)
 
         for slide_idx, slide_data in enumerate(expanded_slides):
+            raw_img = slide_data.get("image_path")
+            has_image = raw_img is not None and str(raw_img).strip() != ""
+            validated_img_path = self.validate_image_path(raw_img) if has_image else None
+
             max_layout = len(presentation.slide_layouts) - 1
             if max_layout < 0:
                 continue
@@ -499,6 +588,31 @@ class OfficeAgent:
 
             # 3. Cuerpo por tipo de placeholder (ignorando DATE, FOOTER, SLIDE_NUMBER)
             body_text = self._resolve_slide_body(slide_data)
+            if raw_layout == 0 and not subtitle_text and body_text and not has_image:
+                sub_ph = None
+                has_dedicated_body = any(
+                    ph not in (title_shape,)
+                    and ph.placeholder_format.type in {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}
+                    for ph in slide.placeholders
+                )
+                if not has_dedicated_body:
+                    for ph in slide.placeholders:
+                        if ph != title_shape and ph.placeholder_format.type == PP_PLACEHOLDER.SUBTITLE:
+                            sub_ph = ph
+                            break
+                    if sub_ph is not None and hasattr(sub_ph, "text_frame"):
+                        sub_ph.text = body_text
+                        if not has_template:
+                            try:
+                                sub_rgb = colors.get("muted", colors["text"])
+                                for p in sub_ph.text_frame.paragraphs:
+                                    for run in p.runs:
+                                        run.font.size = Pt(20)
+                                        run.font.color.rgb = RGBColor(*sub_rgb)
+                            except Exception:
+                                pass
+                        body_text = ""
+
             if body_text:
                 body_shape = None
                 preferred_types = {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}
@@ -529,17 +643,65 @@ class OfficeAgent:
                 text_rgb = None if has_template else colors["text"]
 
                 if body_shape is not None and hasattr(body_shape, "text_frame"):
+                    if has_image:
+                        sw = presentation.slide_width or Inches(13.333)
+                        sh = presentation.slide_height or Inches(7.5)
+                        orig_left = body_shape.left
+                        orig_top = body_shape.top
+                        orig_width = body_shape.width
+                        orig_height = body_shape.height
+                        left_val = orig_left if orig_left is not None else int(sw * 0.06)
+                        top_val = orig_top if orig_top is not None else int(sh * 0.22)
+                        height_val = orig_height if orig_height is not None else int(sh * 0.64)
+                        width_val = orig_width if orig_width is not None else int(sw * 0.84)
+                        max_right = int(sw * 0.49)
+                        if left_val + int(sw * 0.32) > max_right:
+                            left_val = int(sw * 0.06)
+                        if left_val + width_val > max_right:
+                            width_val = max(int(sw * 0.25), max_right - left_val)
+                        # Set all four geometry attributes so layout-inherited heights are not zeroed.
+                        body_shape.left = left_val
+                        body_shape.top = top_val
+                        body_shape.width = width_val
+                        body_shape.height = height_val
                     self._write_pptx_formatted_lines(body_shape.text_frame, lines, font_pt, text_rgb)
                 else:
                     sw = presentation.slide_width or Inches(10)
                     sh = presentation.slide_height or Inches(7.5)
+                    box_left = int(sw * 0.06) if has_image else int(sw * 0.08)
+                    box_width = int(sw * 0.43) if has_image else int(sw * 0.84)
                     tx_box = slide.shapes.add_textbox(
-                        int(sw * 0.08),
+                        box_left,
                         int(sh * 0.24),
-                        int(sw * 0.84),
-                        int(sh * 0.68),
+                        box_width,
+                        int(sh * 0.66),
                     )
                     self._write_pptx_formatted_lines(tx_box.text_frame, lines, font_pt, text_rgb)
+
+            # 3b. Imagen local segura posicionada en la mitad derecha (sin solapar texto)
+            if validated_img_path is not None:
+                sw = presentation.slide_width or Inches(13.333)
+                sh = presentation.slide_height or Inches(7.5)
+                pos = str(slide_data.get("image_position") or "right").strip().lower()
+                if pos == "center" and not body_text:
+                    area_left = int(sw * 0.15)
+                    area_width = int(sw * 0.70)
+                else:
+                    area_left = int(sw * 0.52)
+                    area_width = int(sw * 0.42)
+                area_top = int(sh * 0.22)
+                area_height = int(sh * 0.64)
+                pic_source, dims = self._prepare_office_image(validated_img_path)
+                if dims and dims[0] > 0 and dims[1] > 0:
+                    px_w, px_h = dims
+                    scale = min(area_width / px_w, area_height / px_h)
+                    pic_w = max(1, int(px_w * scale))
+                    pic_h = max(1, int(px_h * scale))
+                    pic_left = area_left + (area_width - pic_w) // 2
+                    pic_top = area_top + (area_height - pic_h) // 2
+                    slide.shapes.add_picture(pic_source, pic_left, pic_top, width=pic_w, height=pic_h)
+                else:
+                    slide.shapes.add_picture(pic_source, area_left, area_top, width=area_width)
 
             # 4. Notas del orador opcionales
             notes_text = slide_data.get("notes", "")
@@ -576,23 +738,80 @@ class OfficeAgent:
         backup_path = _save_backup(output_path) if save_backup else None
         return {"file_path": output_path, "backup_path": backup_path}
 
-    @staticmethod
-    def _has_style(document: Any, style_name: str) -> bool:
-        try:
-            _ = document.styles[style_name]
-            return True
-        except Exception:
-            return False
+    @classmethod
+    def _find_style(cls, document: Any, candidate_styles: Sequence[str], style_type: Any = None) -> Optional[Any]:
+        by_name: Dict[str, Any] = {}
+        for st in document.styles:
+            if style_type is not None and getattr(st, "type", None) != style_type:
+                continue
+            raw_names = (
+                getattr(st, "name", None),
+                getattr(getattr(st, "_element", None), "name_val", None),
+            )
+            for raw in raw_names:
+                if raw:
+                    key = str(raw).strip().lower()
+                    by_name.setdefault(key, st)
+
+        for cand in candidate_styles:
+            if not cand:
+                continue
+            key = str(cand).strip().lower()
+            if key in by_name:
+                return by_name[key]
+            try:
+                st = document.styles[cand]
+                if style_type is None or getattr(st, "type", None) == style_type:
+                    return st
+            except Exception:
+                continue
+        return None
+
+    @classmethod
+    def _has_style(cls, document: Any, style_name: str, style_type: Any = None) -> bool:
+        return cls._find_style(document, (style_name,), style_type=style_type) is not None
 
     @classmethod
     def _add_styled_paragraph(cls, document: Any, text: str = "", candidate_styles: Sequence[str] = ()) -> Any:
-        for st in candidate_styles:
-            if cls._has_style(document, st):
-                try:
-                    return document.add_paragraph(text, style=st)
-                except Exception:
-                    continue
-        return document.add_paragraph(text)
+        from docx.enum.style import WD_STYLE_TYPE
+
+        matched = cls._find_style(document, candidate_styles, style_type=WD_STYLE_TYPE.PARAGRAPH)
+        p = document.add_paragraph(text)
+        if matched is not None:
+            try:
+                p.style = matched
+            except Exception:
+                pass
+        return p
+
+    @classmethod
+    def _add_heading_paragraph(cls, document: Any, text: str, level: int) -> Tuple[Any, bool]:
+        from docx.enum.style import WD_STYLE_TYPE
+        from docx.shared import Pt
+
+        if level <= 0:
+            candidates: Tuple[str, ...] = ("Title", "Título", "Heading 0", "Heading 1", "heading 1", "Título 1")
+        else:
+            candidates = (
+                f"Heading {level}",
+                f"heading {level}",
+                f"Título {level}",
+                f"Titulo {level}",
+            )
+
+        matched = cls._find_style(document, candidates, style_type=WD_STYLE_TYPE.PARAGRAPH)
+        p = document.add_paragraph(text)
+        if matched is not None:
+            try:
+                p.style = matched
+                return p, True
+            except Exception:
+                pass
+
+        for run in p.runs:
+            run.bold = True
+            run.font.size = Pt({0: 24, 1: 22, 2: 17, 3: 14}.get(level, 12))
+        return p, False
 
     @staticmethod
     def _append_inline_runs(
@@ -643,6 +862,7 @@ class OfficeAgent:
         body_font: Optional[str],
         heading_color: Optional[Tuple[int, int, int]],
     ) -> None:
+        from docx.enum.style import WD_STYLE_TYPE
         from docx.shared import RGBColor
 
         if not rows:
@@ -652,9 +872,10 @@ class OfficeAgent:
             return
 
         table = document.add_table(rows=len(rows), cols=max_cols)
-        if cls._has_style(document, "Table Grid"):
+        table_style = cls._find_style(document, ("Table Grid",), style_type=WD_STYLE_TYPE.TABLE)
+        if table_style is not None:
             try:
-                table.style = "Table Grid"
+                table.style = table_style
             except Exception:
                 pass
 
@@ -693,6 +914,7 @@ class OfficeAgent:
         doc_style: Dict[str, Any],
         alignment: Any,
     ) -> None:
+        from docx.enum.style import WD_STYLE_TYPE
         from docx.shared import Inches, Pt, RGBColor
 
         h_font = None if has_template else doc_style["heading_font"]
@@ -739,12 +961,7 @@ class OfficeAgent:
             if stripped.startswith("#"):
                 level = min(len(stripped) - len(stripped.lstrip("#")), 4)
                 clean_text = stripped.lstrip("#").strip()
-                try:
-                    heading = document.add_heading(clean_text, level=level)
-                except Exception:
-                    heading = document.add_paragraph(clean_text)
-                    for r in heading.runs:
-                        r.bold = True
+                heading, _ = self._add_heading_paragraph(document, clean_text, level)
                 if not has_template:
                     for run in heading.runs:
                         run.font.name = h_font
@@ -773,8 +990,13 @@ class OfficeAgent:
             bullet_match = re.match(r"^[-*+•]\s+(.*)$", stripped)
             if bullet_match:
                 item_text = bullet_match.group(1).strip()
-                p = self._add_styled_paragraph(document, "", ("List Bullet", "Lista con viñetas"))
-                if not any(self._has_style(document, st) for st in ("List Bullet", "Lista con viñetas")):
+                bullet_style = self._find_style(
+                    document, ("List Bullet", "Lista con viñetas"), style_type=WD_STYLE_TYPE.PARAGRAPH
+                )
+                p = document.add_paragraph("")
+                if bullet_style is not None:
+                    p.style = bullet_style
+                else:
                     item_text = f"• {item_text}"
                     p.paragraph_format.left_indent = Inches(0.25)
                 self._append_inline_runs(
@@ -791,8 +1013,13 @@ class OfficeAgent:
             num_match = re.match(r"^(\d+)[.)]\s+(.*)$", stripped)
             if num_match:
                 num_prefix, item_text = num_match.group(1), num_match.group(2).strip()
-                p = self._add_styled_paragraph(document, "", ("List Number", "Lista numerada"))
-                if not any(self._has_style(document, st) for st in ("List Number", "Lista numerada")):
+                num_style = self._find_style(
+                    document, ("List Number", "Lista numerada"), style_type=WD_STYLE_TYPE.PARAGRAPH
+                )
+                p = document.add_paragraph("")
+                if num_style is not None:
+                    p.style = num_style
+                else:
                     item_text = f"{num_prefix}. {item_text}"
                     p.paragraph_format.left_indent = Inches(0.25)
                 self._append_inline_runs(
@@ -817,15 +1044,50 @@ class OfficeAgent:
             )
             i += 1
 
+    def _add_docx_image_block(
+        self,
+        document: Any,
+        raw_img_path: Any,
+        caption: Any,
+        width_inches: Any,
+        has_template: bool,
+        doc_style: Dict[str, Any],
+    ) -> None:
+        from docx.shared import Inches, Pt, RGBColor
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+        img_path = self.validate_image_path(raw_img_path)
+        pic_source, _ = self._prepare_office_image(img_path)
+        try:
+            w = float(width_inches) if width_inches is not None else 5.5
+        except (TypeError, ValueError):
+            w = 5.5
+        w = max(0.5, min(w, 7.0))
+
+        document.add_picture(pic_source, width=Inches(w))
+        if document.paragraphs:
+            document.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        if caption is not None and str(caption).strip():
+            cap_p = document.add_paragraph()
+            cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            cap_run = cap_p.add_run(str(caption).strip())
+            cap_run.italic = True
+            if not has_template:
+                cap_run.font.name = doc_style["body_font"]
+                cap_run.font.size = Pt(9.5)
+                cap_run.font.color.rgb = RGBColor(100, 116, 139)
+
     def create_word_document(
         self,
         output_path: str,
         content_data: List[Dict[str, Any]],
-        template_path: Optional[str] = None,
+        template_path: Optional[Any] = None,
         style: str = "professional",
         save_backup: bool = True,
     ) -> Dict[str, Any]:
         from docx import Document
+        from docx.enum.style import WD_STYLE_TYPE
         from docx.oxml import OxmlElement
         from docx.oxml.ns import qn
         from docx.shared import Inches, Pt, RGBColor
@@ -834,13 +1096,8 @@ class OfficeAgent:
         _ensure_dirs()
         has_template = False
 
-        if template_path and os.path.exists(template_path):
-            ext = Path(template_path).suffix.lower()
-            source: Any = template_path
-            if ext in (".dotx", ".docm"):
-                converted = self._convert_office_template(template_path, ext, ".docx")
-                if converted is not None:
-                    source = converted
+        source = self._resolve_template_source(template_path, (".dotx", ".docm"), ".docx")
+        if source is not None:
             try:
                 document = Document(source)
                 self._clear_docx_body(document)
@@ -881,15 +1138,12 @@ class OfficeAgent:
                 pass
 
         for content in content_data:
-            ctype = content.get("type", "paragraph")
-            text = content.get("text", "")
+            ctype = str(content.get("type") or content.get("kind") or "paragraph").strip().lower()
+            text = content.get("text") or ""
 
             if ctype == "document_title":
                 clean_title = text.replace("**", "").replace("*", "").replace("#", "").strip()
-                try:
-                    heading = document.add_heading(clean_title, level=0)
-                except Exception:
-                    heading = self._add_styled_paragraph(document, clean_title, ("Title", "Título"))
+                heading, _ = self._add_heading_paragraph(document, clean_title, 0)
                 if not has_template:
                     for run in heading.runs:
                         run.font.name = doc_style["heading_font"]
@@ -920,13 +1174,8 @@ class OfficeAgent:
                         run.font.color.rgb = RGBColor(*doc_style["heading_color"])
 
             elif ctype == "heading":
-                level = max(1, min(int(content.get("level", 1)), 4))
-                try:
-                    heading = document.add_heading(text, level=level)
-                except Exception:
-                    heading = document.add_paragraph(text)
-                    for r in heading.runs:
-                        r.bold = True
+                level = max(1, min(int(content.get("level") or 1), 4))
+                heading, _ = self._add_heading_paragraph(document, text, level)
                 if not has_template:
                     for run in heading.runs:
                         run.font.name = doc_style["heading_font"]
@@ -935,10 +1184,38 @@ class OfficeAgent:
 
             elif ctype == "paragraph":
                 alignment = content.get("alignment", WD_ALIGN_PARAGRAPH.JUSTIFY)
-                self._append_markdown_block(document, text, has_template, doc_style, alignment)
+                if text:
+                    self._append_markdown_block(document, text, has_template, doc_style, alignment)
+
+            elif ctype == "bullets":
+                items = content.get("items") or content.get("bullets") or []
+                if isinstance(items, str):
+                    items = [l.strip() for l in items.splitlines() if l.strip()]
+                b_font = None if has_template else doc_style["body_font"]
+                b_color = None if has_template else doc_style["body_color"]
+                bullet_style = self._find_style(
+                    document, ("List Bullet", "Lista con viñetas"), style_type=WD_STYLE_TYPE.PARAGRAPH
+                )
+                for item in items:
+                    item_text = re.sub(r"^[-*+•]\s+", "", str(item).strip())
+                    if not item_text:
+                        continue
+                    p = document.add_paragraph("")
+                    if bullet_style is not None:
+                        p.style = bullet_style
+                    else:
+                        item_text = f"• {item_text}"
+                        p.paragraph_format.left_indent = Inches(0.25)
+                    self._append_inline_runs(
+                        p,
+                        item_text,
+                        font_name=b_font,
+                        font_size_pt=11 if not has_template else None,
+                        color_rgb=b_color,
+                    )
 
             elif ctype == "table":
-                data = content.get("data", [])
+                data = content.get("data") if content.get("data") is not None else content.get("rows", [])
                 if data and isinstance(data, list) and isinstance(data[0], list):
                     self._add_table_to_doc(
                         document,
@@ -947,11 +1224,27 @@ class OfficeAgent:
                         None if has_template else doc_style["heading_color"],
                     )
 
-            elif ctype == "image" and os.path.exists(content.get("path", "")):
-                try:
-                    document.add_picture(content["path"], width=Inches(content.get("width", 5.5)))
-                except Exception:
-                    pass
+            elif ctype == "image":
+                raw_img = content.get("image_path") if content.get("image_path") is not None else content.get("path")
+                if raw_img is not None and str(raw_img).strip() != "":
+                    self._add_docx_image_block(
+                        document,
+                        raw_img,
+                        content.get("caption"),
+                        content.get("width", 5.5),
+                        has_template,
+                        doc_style,
+                    )
+
+            if ctype != "image" and content.get("image_path") is not None and str(content.get("image_path")).strip() != "":
+                self._add_docx_image_block(
+                    document,
+                    content.get("image_path"),
+                    content.get("caption"),
+                    content.get("width", 5.5),
+                    has_template,
+                    doc_style,
+                )
 
         output_path = os.path.abspath(output_path)
         document.save(output_path)
