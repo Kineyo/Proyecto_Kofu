@@ -11,6 +11,8 @@ Supports one-shot stdin JSON mode and persistent `--daemon` JSONL mode:
 from __future__ import annotations
 
 import argparse
+import ctypes
+import gc
 import hashlib
 import io
 import json
@@ -18,7 +20,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _ensure_import_path() -> None:
@@ -43,6 +45,41 @@ _CONTENT_TYPE_EXT = {
 
 _PREVIEWABLE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _FOOTER_RE = re.compile(r"^Kofu AI\s*\|\s*\d+\s*/\s*\d+$")
+_MAX_PREVIEW_ASSETS = 100
+_MONOSPACE_FONTS = frozenset(
+    {
+        "consolas",
+        "courier new",
+        "courier",
+        "dejavu sans mono",
+        "liberation mono",
+        "menlo",
+        "monaco",
+        "fira code",
+        "jetbrains mono",
+    }
+)
+_EMU_PER_INCH = 914400.0
+
+_LIBC_MALLOC_TRIM: Any = None
+if sys.platform.startswith("linux"):
+    try:
+        _libc = ctypes.CDLL("libc.so.6")
+        if hasattr(_libc, "malloc_trim"):
+            _LIBC_MALLOC_TRIM = _libc.malloc_trim
+            _LIBC_MALLOC_TRIM.argtypes = [ctypes.c_size_t]
+            _LIBC_MALLOC_TRIM.restype = ctypes.c_int
+    except Exception:
+        _LIBC_MALLOC_TRIM = None
+
+
+def _reclaim_memory() -> None:
+    gc.collect()
+    if _LIBC_MALLOC_TRIM is not None:
+        try:
+            _LIBC_MALLOC_TRIM(0)
+        except Exception:
+            pass
 
 
 def _resolve_output_path(raw_path: str) -> Path:
@@ -73,13 +110,33 @@ def _resolve_existing_office_file(raw_path: Any) -> Path:
     return resolved
 
 
+def _prune_preview_assets_lru(preview_dir: Path, keep_path: Optional[Path] = None, max_files: int = _MAX_PREVIEW_ASSETS) -> None:
+    try:
+        entries = [p for p in preview_dir.iterdir() if p.is_file()]
+        if len(entries) <= max_files:
+            return
+        entries.sort(key=lambda p: p.stat().st_mtime)
+        to_remove = len(entries) - max_files
+        keep_resolved = keep_path.resolve() if keep_path is not None else None
+        removed = 0
+        for candidate in entries:
+            if removed >= to_remove:
+                break
+            if keep_resolved is not None and candidate.resolve() == keep_resolved:
+                continue
+            try:
+                candidate.unlink()
+                removed += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _extract_preview_asset(
     blob: bytes,
     content_type: str,
     ext_hint: str,
-    stem: str,
-    file_hash: str,
-    asset_index: int,
 ) -> Optional[str]:
     if not blob:
         return None
@@ -107,12 +164,100 @@ def _extract_preview_asset(
     preview_dir = Path(CACHE_DIR) / "preview_assets"
     preview_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_") or "asset"
-    safe_stem = safe_stem[:32]
-    filename = f"{safe_stem}_{file_hash}_{asset_index}{ext}"
+    content_hash = hashlib.sha256(data).hexdigest()[:12]
+    filename = f"{content_hash}{ext}"
     asset_path = preview_dir / filename
-    asset_path.write_bytes(data)
+    if not asset_path.exists():
+        asset_path.write_bytes(data)
+    else:
+        try:
+            os.utime(asset_path, None)
+        except OSError:
+            pass
+    _prune_preview_assets_lru(preview_dir, keep_path=asset_path, max_files=_MAX_PREVIEW_ASSETS)
     return str(asset_path.resolve())
+
+
+def _is_monospace_run(run: Any) -> bool:
+    font_name = getattr(getattr(run, "font", None), "name", None)
+    return bool(font_name and str(font_name).strip().lower() in _MONOSPACE_FONTS)
+
+
+def _reconstruct_docx_inline_markdown(paragraph: Any) -> str:
+    runs = getattr(paragraph, "runs", None) or []
+    if not runs:
+        return (paragraph.text or "").strip()
+
+    # Merge adjacent runs with identical formatting flags
+    grouped: List[Tuple[bool, bool, bool, str]] = []
+    for run in runs:
+        txt = run.text or ""
+        if not txt:
+            continue
+        is_code = _is_monospace_run(run)
+        is_bold = bool(run.bold)
+        is_italic = bool(run.italic)
+        if grouped and grouped[-1][:3] == (is_code, is_bold, is_italic):
+            prev = grouped[-1]
+            grouped[-1] = (is_code, is_bold, is_italic, prev[3] + txt)
+        else:
+            grouped.append((is_code, is_bold, is_italic, txt))
+
+    if not grouped:
+        return (paragraph.text or "").strip()
+
+    out_parts: List[str] = []
+    for is_code, is_bold, is_italic, txt in grouped:
+        if not is_code and not is_bold and not is_italic:
+            out_parts.append(txt)
+            continue
+        lead_len = len(txt) - len(txt.lstrip())
+        trail_len = len(txt) - len(txt.rstrip())
+        lead = txt[:lead_len] if lead_len else ""
+        trail = txt[len(txt) - trail_len :] if trail_len else ""
+        core = txt.strip()
+        if not core:
+            out_parts.append(txt)
+            continue
+        if is_code:
+            wrapped = f"`{core}`"
+            if is_bold and is_italic:
+                wrapped = f"***{wrapped}***"
+            elif is_bold:
+                wrapped = f"**{wrapped}**"
+            elif is_italic:
+                wrapped = f"*{wrapped}*"
+        elif is_bold and is_italic:
+            wrapped = f"***{core}***"
+        elif is_bold:
+            wrapped = f"**{core}**"
+        else:
+            wrapped = f"*{core}*"
+        out_parts.append(f"{lead}{wrapped}{trail}")
+
+    return "".join(out_parts).strip()
+
+
+def _extract_docx_image_width_inches(blip_elem: Any) -> Optional[float]:
+    cur = blip_elem
+    for _ in range(8):
+        if cur is None:
+            break
+        tag = getattr(cur, "tag", "") or ""
+        if tag.endswith("}inline") or tag.endswith("}anchor") or tag.endswith("}drawing"):
+            extents = cur.xpath('.//*[local-name()="extent"]')
+            for ext in extents:
+                raw_cx = ext.get("cx")
+                if raw_cx:
+                    try:
+                        cx = int(raw_cx)
+                        if cx > 0:
+                            return round(cx / _EMU_PER_INCH, 2)
+                    except (TypeError, ValueError):
+                        pass
+            break
+        cur = cur.getparent()
+    return None
 
 
 def _inspect_docx(file_path: Path) -> Dict[str, Any]:
@@ -122,10 +267,8 @@ def _inspect_docx(file_path: Path) -> Dict[str, Any]:
     from docx.text.paragraph import Paragraph
 
     document = Document(str(file_path))
-    file_hash = hashlib.sha256(str(file_path).encode("utf-8")).hexdigest()[:10]
     blocks: List[Dict[str, Any]] = []
     doc_title: Optional[str] = None
-    asset_idx = 0
 
     r_embed_attr = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
     r_id_attr = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -138,17 +281,17 @@ def _inspect_docx(file_path: Path) -> Dict[str, Any]:
             # Extract embedded drawing/VML images in paragraph order
             blips = child.xpath('.//*[local-name()="blip"]')
             vml_imgs = child.xpath('.//*[local-name()="imagedata"]')
-            rel_ids: List[str] = []
+            img_refs: List[Tuple[str, Optional[float]]] = []
             for b in blips:
                 rid = b.get(r_embed_attr)
                 if rid:
-                    rel_ids.append(rid)
+                    img_refs.append((rid, _extract_docx_image_width_inches(b)))
             for v in vml_imgs:
                 rid = v.get(r_id_attr)
                 if rid:
-                    rel_ids.append(rid)
+                    img_refs.append((rid, None))
 
-            for rid in rel_ids:
+            for rid, width_in in img_refs:
                 part = document.part.related_parts.get(rid)
                 if part is not None and hasattr(part, "blob"):
                     part_ext = Path(str(getattr(part, "partname", ""))).suffix
@@ -156,19 +299,16 @@ def _inspect_docx(file_path: Path) -> Dict[str, Any]:
                         part.blob,
                         getattr(part, "content_type", ""),
                         part_ext,
-                        file_path.stem,
-                        file_hash,
-                        asset_idx,
                     )
-                    asset_idx += 1
                     if asset_path:
-                        blocks.append(
-                            {
-                                "kind": "image",
-                                "image_path": asset_path,
-                                "caption": None,
-                            }
-                        )
+                        img_block: Dict[str, Any] = {
+                            "kind": "image",
+                            "image_path": asset_path,
+                            "caption": None,
+                        }
+                        if width_in is not None:
+                            img_block["width"] = width_in
+                        blocks.append(img_block)
 
             raw_text = p.text.strip()
             if not raw_text:
@@ -197,27 +337,52 @@ def _inspect_docx(file_path: Path) -> Dict[str, Any]:
             if s_low in ("title", "título") or s_low == "heading 0":
                 if doc_title is None:
                     doc_title = raw_text
-                blocks.append({"kind": "heading", "level": 1, "text": raw_text})
-            elif s_low.startswith("heading ") or s_low.startswith("título "):
+                blocks.append({"kind": "document_title", "text": raw_text})
+            elif s_low.startswith("subtitle") or s_low.startswith("subtítulo"):
+                blocks.append({"kind": "document_subtitle", "text": raw_text})
+            elif s_low.startswith("heading ") or s_low.startswith("título ") or s_low.startswith("titulo "):
                 m = re.search(r"(\d+)", s_low)
                 level = max(1, min(int(m.group(1)), 4)) if m else 1
                 if doc_title is None and level == 1:
                     doc_title = raw_text
                 blocks.append({"kind": "heading", "level": level, "text": raw_text})
-            elif s_low.startswith("subtitle") or s_low.startswith("subtítulo"):
-                blocks.append({"kind": "heading", "level": 2, "text": raw_text})
+            elif s_low in ("code", "code block", "código", "html preformatted") or (
+                bool(non_empty_runs) and all(_is_monospace_run(r) for r in non_empty_runs)
+            ):
+                blocks.append({"kind": "code", "text": p.text.strip("\r\n")})
+            elif s_low in ("quote", "intense quote", "cita"):
+                quote_md = _reconstruct_docx_inline_markdown(p)
+                # Strip outer single-italic wrapper added by quote rendering if uniform italic
+                if quote_md.startswith("*") and quote_md.endswith("*") and not quote_md.startswith("**") and quote_md.count("*") == 2:
+                    quote_md = quote_md[1:-1]
+                blocks.append({"kind": "quote", "text": quote_md})
             elif (
                 s_low.startswith("list bullet")
                 or s_low.startswith("lista con viñetas")
                 or raw_text.startswith("• ")
             ):
-                item_text = re.sub(r"^[•\-*]\s+", "", raw_text) if raw_text.startswith("• ") else raw_text
+                md_text = _reconstruct_docx_inline_markdown(p)
+                item_text = re.sub(r"^[•\-*+]\s+", "", md_text) if raw_text.startswith("• ") else md_text
                 if blocks and blocks[-1]["kind"] == "bullets":
                     blocks[-1]["items"].append(item_text)
                 else:
                     blocks.append({"kind": "bullets", "items": [item_text]})
+            elif (
+                s_low.startswith("list number")
+                or s_low.startswith("lista numerada")
+                or (
+                    getattr(p.paragraph_format, "left_indent", None) is not None
+                    and bool(re.match(r"^\d+[.)]\s+", raw_text))
+                )
+            ):
+                md_text = _reconstruct_docx_inline_markdown(p)
+                item_text = re.sub(r"^\d+[.)]\s+", "", md_text)
+                if blocks and blocks[-1]["kind"] == "numbered_list":
+                    blocks[-1]["items"].append(item_text)
+                else:
+                    blocks.append({"kind": "numbered_list", "items": [item_text]})
             else:
-                blocks.append({"kind": "paragraph", "text": raw_text})
+                blocks.append({"kind": "paragraph", "text": _reconstruct_docx_inline_markdown(p)})
 
         elif tag.endswith("}tbl"):
             tbl = Table(child, document)
@@ -238,12 +403,85 @@ def _inspect_docx(file_path: Path) -> Dict[str, Any]:
     }
 
 
+def _detect_pptx_theme(prs: Any) -> str:
+    from pptx.enum.dml import MSO_COLOR_TYPE, MSO_FILL
+
+    rgb_to_theme = {
+        tuple(cfg["background"]): name
+        for name, cfg in OfficeAgent.PPT_THEMES.items()
+    }
+
+    candidates = ([prs.slides[0]] if len(prs.slides) > 0 else []) + (
+        [prs.slide_masters[0]] if len(prs.slide_masters) > 0 else []
+    )
+    for container in candidates:
+        try:
+            fill = container.background.fill
+            if fill.type == MSO_FILL.SOLID and fill.fore_color.type == MSO_COLOR_TYPE.RGB:
+                rgb = tuple(fill.fore_color.rgb)
+                if rgb in rgb_to_theme:
+                    return rgb_to_theme[rgb]
+                lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+                if lum < 128:
+                    return "modern"
+                return "professional"
+        except Exception:
+            continue
+
+    # Also inspect slideMaster XML bg srgbClr if template uses explicit srgbClr without python-pptx fill_type
+    try:
+        if len(prs.slide_masters) > 0:
+            master = prs.slide_masters[0]
+            clrs = master._element.xpath('.//*[local-name()="bg"]//*[local-name()="srgbClr"]/@val')
+            for hex_val in clrs:
+                if len(hex_val) == 6:
+                    rgb = (int(hex_val[0:2], 16), int(hex_val[2:4], 16), int(hex_val[4:6], 16))
+                    if rgb in rgb_to_theme:
+                        return rgb_to_theme[rgb]
+                    lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+                    if lum < 128:
+                        return "modern"
+    except Exception:
+        pass
+
+    return "professional"
+
+
+def _format_pptx_table(table: Any) -> str:
+    rows = [[cell.text.strip().replace("|", "\\|") for cell in row.cells] for row in table.rows]
+    if not rows:
+        return ""
+    col_count = max(len(r) for r in rows)
+    if col_count == 0:
+        return ""
+    lines = [" | ".join(rows[0])]
+    if len(rows) > 1:
+        lines.append(" | ".join(["---"] * col_count))
+        for r in rows[1:]:
+            padded = r + [""] * (col_count - len(r))
+            lines.append(" | ".join(padded))
+    return "\n".join(lines)
+
+
+def _format_pptx_text_frame(tf: Any) -> str:
+    lines: List[str] = []
+    for p in tf.paragraphs:
+        txt = (p.text or "").strip()
+        if not txt:
+            continue
+        level = getattr(p, "level", 0) or 0
+        if level > 0:
+            lines.append(("  " * level) + txt)
+        else:
+            lines.append(txt)
+    return "\n".join(lines)
+
+
 def _inspect_pptx(file_path: Path) -> Dict[str, Any]:
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
 
     prs = Presentation(str(file_path))
-    file_hash = hashlib.sha256(str(file_path).encode("utf-8")).hexdigest()[:10]
     slide_layouts = list(prs.slide_layouts)
     ignored_ph_types = {
         PP_PLACEHOLDER.DATE,
@@ -251,7 +489,6 @@ def _inspect_pptx(file_path: Path) -> Dict[str, Any]:
         PP_PLACEHOLDER.SLIDE_NUMBER,
     }
     slides_out: List[Dict[str, Any]] = []
-    asset_idx = 0
 
     for idx, slide in enumerate(prs.slides):
         try:
@@ -262,19 +499,32 @@ def _inspect_pptx(file_path: Path) -> Dict[str, Any]:
         title_shape = slide.shapes.title
         title_text = title_shape.text.strip() if (title_shape and title_shape.has_text_frame) else ""
 
+        subtitle_text: Optional[str] = None
         body_parts: List[str] = []
         image_path: Optional[str] = None
         image_position: Optional[str] = None
 
-        for shape in slide.shapes:
+        def _visit_shape(shape: Any) -> None:
+            nonlocal subtitle_text, image_path, image_position
+
             if title_shape is not None and shape == title_shape:
-                continue
+                return
+
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP or hasattr(shape, "shapes"):
+                try:
+                    for sub_shape in shape.shapes:
+                        _visit_shape(sub_shape)
+                    return
+                except Exception:
+                    pass
 
             is_placeholder = shape.shape_type == MSO_SHAPE_TYPE.PLACEHOLDER
+            ph_type = None
             if is_placeholder:
                 try:
-                    if shape.placeholder_format.type in ignored_ph_types:
-                        continue
+                    ph_type = shape.placeholder_format.type
+                    if ph_type in ignored_ph_types:
+                        return
                 except Exception:
                     pass
 
@@ -288,32 +538,43 @@ def _inspect_pptx(file_path: Path) -> Dict[str, Any]:
                             img.blob,
                             getattr(img, "content_type", ""),
                             getattr(img, "ext", ""),
-                            file_path.stem,
-                            file_hash,
-                            asset_idx,
                         )
-                        asset_idx += 1
                         if extracted:
                             image_path = extracted
                             if shape.left is not None and prs.slide_width:
                                 rel_cx = (shape.left + (shape.width or 0) / 2) / prs.slide_width
-                                if rel_cx >= 0.48:
-                                    image_position = "right"
-                                elif rel_cx <= 0.42:
+                                if rel_cx <= 0.40:
                                     image_position = "left"
+                                elif rel_cx >= 0.60:
+                                    image_position = "right"
                                 else:
                                     image_position = "center"
                             else:
                                 image_position = "right"
                     except Exception:
                         pass
-                continue
+                return
+
+            if getattr(shape, "has_table", False):
+                try:
+                    tbl_txt = _format_pptx_table(shape.table)
+                    if tbl_txt:
+                        body_parts.append(tbl_txt)
+                except Exception:
+                    pass
+                return
 
             if shape.has_text_frame:
-                txt = shape.text.strip()
+                txt = _format_pptx_text_frame(shape.text_frame)
                 if not txt or _FOOTER_RE.match(txt):
-                    continue
+                    return
+                if ph_type == PP_PLACEHOLDER.SUBTITLE and subtitle_text is None:
+                    subtitle_text = txt
+                    return
                 body_parts.append(txt)
+
+        for shape in slide.shapes:
+            _visit_shape(shape)
 
         notes_text: Optional[str] = None
         try:
@@ -330,6 +591,7 @@ def _inspect_pptx(file_path: Path) -> Dict[str, Any]:
                 "index": idx,
                 "layout": layout_idx,
                 "title": title_text,
+                "subtitle": subtitle_text,
                 "body": "\n".join(body_parts),
                 "notes": notes_text,
                 "image_path": image_path,
@@ -338,10 +600,11 @@ def _inspect_pptx(file_path: Path) -> Dict[str, Any]:
         )
 
     deck_title = next((s["title"] for s in slides_out if s["title"]), None) or file_path.stem
+    detected_theme = _detect_pptx_theme(prs)
     return {
         "format": "pptx",
         "title": deck_title,
-        "theme": "professional",
+        "theme": detected_theme,
         "template_path": str(file_path),
         "slides": slides_out,
     }
@@ -480,6 +743,7 @@ def process_request(payload: Dict[str, Any], agent: Optional[OfficeAgent] = None
                 template_path=template_path,
                 theme=theme,
                 save_backup=save_backup,
+                auto_split=False,
             )
             return {
                 "ok": True,
@@ -571,6 +835,8 @@ def _run_daemon() -> int:
             result = process_request(payload, agent=agent)
         except Exception as exc:
             result = {"ok": False, "error": str(exc)}
+        finally:
+            _reclaim_memory()
         sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
         sys.stdout.flush()
     return 0

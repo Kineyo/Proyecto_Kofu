@@ -44,7 +44,6 @@ const DEFAULT_PARAMS = {
    CATÁLOGO INTEGRADO DE FALLBACK (Sincronizado con GET /models/catalog)
    ========================================================================== */
 const BUILTIN_MODEL_CATALOG = [
-  // shebxyd Edge Models
   {
     id: "hf.co/shebxyd/kofu-gemma4-edge",
     name: "shebxyd/kofu-gemma4-edge",
@@ -53,11 +52,12 @@ const BUILTIN_MODEL_CATALOG = [
     badge: "⭐ KOFU GEMMA 4 EDGE",
     size_label: "GGUF · Edge",
     context_window: 32768,
-    recommended_for: ["word", "chat", "code"],
+    recommended_for: ["chat", "code", "word"],
     command: "ollama run hf.co/shebxyd/kofu-gemma4-edge",
     url: "https://huggingface.co/shebxyd/kofu-gemma4-edge",
-    description:
-      "Modelo basado en google/gemma-4-E4B-it cuantizado en GGUF para ejecución local en Kofu, programación, lógica y ciberseguridad (ES/EN).",
+    gguf_repo: "shebxyd/kofu-gemma4-edge",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo basado en google/gemma-4-E4B-it cuantizado en GGUF para ejecución local en Kofu, programación, lógica y ciberseguridad (ES/EN).",
     selectable: true,
     featured: true
   },
@@ -72,8 +72,9 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["chat", "word"],
     command: "ollama run hf.co/shebxyd/kofu-v2-edge",
     url: "https://huggingface.co/shebxyd/kofu-v2-edge",
-    description:
-      "Basado en google/gemma-2-2b-it en formatos GGUF y Transformers, optimizado para asistentes conversacionales on-device en español e inglés.",
+    gguf_repo: "shebxyd/kofu-v2-edge",
+    gguf_quant: "Q4_K_M",
+    description: "Basado en google/gemma-2-2b-it en formatos GGUF y Transformers, optimizado para asistentes conversacionales on-device en español e inglés.",
     selectable: true,
     featured: false
   },
@@ -88,8 +89,9 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["chat"],
     command: "ollama run hf.co/shebxyd/kofu-2b-edge",
     url: "https://huggingface.co/shebxyd/kofu-2b-edge",
-    description:
-      "Basado en google/gemma-2b-it (GGUF / SafeTensors / LiteRT) para ejecución local ligera en dispositivos con baja memoria RAM.",
+    gguf_repo: "shebxyd/kofu-2b-edge",
+    gguf_quant: "Q4_K_M",
+    description: "Basado en google/gemma-2b-it (GGUF / SafeTensors / LiteRT) para ejecución local ligera en dispositivos con baja memoria RAM.",
     selectable: true,
     featured: false
   },
@@ -101,11 +103,12 @@ const BUILTIN_MODEL_CATALOG = [
     badge: "AURA 1B EDGE",
     size_label: "Gemma 3 · 1B Q4_K_M",
     context_window: 32768,
-    recommended_for: ["chat", "powerpoint"],
+    recommended_for: ["chat", "code"],
     command: "ollama run hf.co/shebxyd/aura-1b-edge",
     url: "https://huggingface.co/shebxyd/aura-1b-edge",
-    description:
-      "Basado en google/gemma-3-1b-it con LoRA en español (educación, matemáticas, programación y conversación offline).",
+    gguf_repo: "shebxyd/aura-1b-edge",
+    gguf_quant: "Q4_K_M",
+    description: "Basado en google/gemma-3-1b-it con LoRA en español (educación, matemáticas, programación y conversación offline).",
     selectable: true,
     featured: false
   },
@@ -117,11 +120,12 @@ const BUILTIN_MODEL_CATALOG = [
     badge: "KAZE MOE · MIT",
     size_label: "Qwen2 MoE · MIT",
     context_window: 32768,
-    recommended_for: ["chat", "code"],
+    recommended_for: ["chat", "code", "word"],
     command: "ollama run hf.co/shebxyd/Kaze-4.7B-A530M-MIT",
     url: "https://huggingface.co/shebxyd/Kaze-4.7B-A530M-MIT",
-    description:
-      "Modelo Sparse MoE (4.7B totales / 530M activos) con licencia MIT, formato GGUF y SafeTensors optimizado para edge-ai.",
+    gguf_repo: "shebxyd/Kaze-4.7B-A530M-MIT",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo Sparse MoE (4.7B totales / 530M activos) con licencia MIT, formato GGUF y SafeTensors optimizado para edge-ai.",
     selectable: true,
     featured: false
   },
@@ -133,11 +137,12 @@ const BUILTIN_MODEL_CATALOG = [
     badge: "KAZE PHI-4 MOE · MIT",
     size_label: "Phi-4 MoE · MIT",
     context_window: 16384,
-    recommended_for: ["chat", "word"],
+    recommended_for: ["chat", "code", "powerpoint"],
     command: "ollama run hf.co/shebxyd/Kaze-Phi4-MoE-MIT",
     url: "https://huggingface.co/shebxyd/Kaze-Phi4-MoE-MIT",
-    description:
-      "Modelo MoE basado en microsoft/Phi-4-mini-instruct con sparse-upcycling, UFS streaming y licencia MIT en formato GGUF.",
+    gguf_repo: "shebxyd/Kaze-Phi4-MoE-MIT",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo MoE basado en microsoft/Phi-4-mini-instruct con sparse-upcycling, UFS streaming y licencia MIT en formato GGUF.",
     selectable: true,
     featured: false
   },
@@ -152,13 +157,12 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["code", "chat"],
     command: "ollama run hf.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF",
     url: "https://huggingface.co/shebxyd/Qwen3.5-2B-Pentest-Local-GGUF",
-    description:
-      "Variante local cuantizada en GGUF orientada a pruebas de seguridad defensiva y análisis técnico offline.",
+    gguf_repo: "shebxyd/Qwen3.5-2B-Pentest-Local-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Variante local cuantizada en GGUF orientada a pruebas de seguridad defensiva y análisis técnico offline.",
     selectable: true,
     featured: false
   },
-
-  // Ollama (Qwen 2.5 & General Open-Weight)
   {
     id: "qwen2.5:7b",
     name: "Qwen 2.5 (7B Instruct)",
@@ -170,8 +174,9 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["word", "powerpoint", "chat"],
     command: "ollama run qwen2.5:7b",
     url: "https://ollama.com/library/qwen2.5:7b",
-    description:
-      "El punto ideal entre velocidad y calidad. Excelente capacidad de redacción académica, formal y empresarial en español.",
+    gguf_repo: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "El punto ideal entre velocidad y calidad. Excelente redacción académica, formal y empresarial en español.",
     selectable: true,
     featured: true
   },
@@ -180,14 +185,15 @@ const BUILTIN_MODEL_CATALOG = [
     name: "Qwen 2.5 (3B Instruct)",
     family: "Qwen 2.5",
     tab: "ollama",
-    badge: "⚡ ULTRA LIGERO (CPU)",
-    size_label: "~1.9 GB · 3B",
+    badge: "⚡ RÁPIDO CPU / LAPTOP",
+    size_label: "~2.0 GB · 3B",
     context_window: 32768,
-    recommended_for: ["chat", "powerpoint", "word"],
+    recommended_for: ["chat", "word", "powerpoint"],
     command: "ollama run qwen2.5:3b",
     url: "https://ollama.com/library/qwen2.5:3b",
-    description:
-      "Diseñado para ejecución rápida en laptops o procesadores sin GPU dedicada. Consumo mínimo de memoria.",
+    gguf_repo: "bartowski/Qwen2.5-3B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Equilibrado para laptops y equipos con menor VRAM manteniendo buena estructura Markdown y OpenXML.",
     selectable: true,
     featured: false
   },
@@ -202,8 +208,9 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["chat", "word", "powerpoint"],
     command: "ollama run qwen2.5:latest",
     url: "https://ollama.com/library/qwen2.5",
-    description:
-      "Etiqueta por defecto de la serie Qwen 2.5 Instruct en Ollama para uso general y ofimático.",
+    gguf_repo: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Etiqueta por defecto de la serie Qwen 2.5 Instruct en Ollama para uso general y ofimático.",
     selectable: true,
     featured: false
   },
@@ -218,8 +225,9 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["word", "powerpoint", "chat"],
     command: "ollama run qwen2.5:14b",
     url: "https://ollama.com/library/qwen2.5:14b",
-    description:
-      "Máxima profundidad de redacción, análisis exhaustivo y razonamiento de alto nivel. Recomendado para 12GB+ VRAM o 16GB+ RAM.",
+    gguf_repo: "bartowski/Qwen2.5-14B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Máxima profundidad de redacción, análisis exhaustivo y razonamiento de alto nivel para GPUs de 12GB+ VRAM.",
     selectable: true,
     featured: false
   },
@@ -231,59 +239,12 @@ const BUILTIN_MODEL_CATALOG = [
     badge: "🚀 NIVEL ENTERPRISE",
     size_label: "~20 GB · 32B",
     context_window: 32768,
-    recommended_for: ["word", "powerpoint", "code"],
+    recommended_for: ["word", "powerpoint", "chat", "code"],
     command: "ollama run qwen2.5:32b",
     url: "https://ollama.com/library/qwen2.5:32b",
-    description:
-      "Rendimiento parejo a modelos comerciales de frontera. Pensado para workstations o servidores con alta capacidad VRAM.",
-    selectable: true,
-    featured: false
-  },
-  {
-    id: "qwen2.5:1.5b",
-    name: "Qwen 2.5 (1.5B)",
-    family: "Qwen 2.5",
-    tab: "ollama",
-    badge: "⚡ ULTRA LIGERO",
-    size_label: "~1.0 GB · 1.5B",
-    context_window: 32768,
-    recommended_for: ["chat"],
-    command: "ollama run qwen2.5:1.5b",
-    url: "https://ollama.com/library/qwen2.5:1.5b",
-    description:
-      "Diseñado para ejecución rápida en CPU o equipos con memoria restringida.",
-    selectable: true,
-    featured: false
-  },
-  {
-    id: "qwen2.5:0.5b",
-    name: "Qwen 2.5 (0.5B)",
-    family: "Qwen 2.5",
-    tab: "ollama",
-    badge: "🪶 MÍNIMO RECURSOS",
-    size_label: "~400 MB · 0.5B",
-    context_window: 32768,
-    recommended_for: ["chat"],
-    command: "ollama run qwen2.5:0.5b",
-    url: "https://ollama.com/library/qwen2.5:0.5b",
-    description:
-      "Huella mínima para pruebas rápidas y hardware muy limitado.",
-    selectable: true,
-    featured: false
-  },
-  {
-    id: "qwen2.5-coder:14b",
-    name: "Qwen 2.5 Coder (14B)",
-    family: "Qwen 2.5",
-    tab: "ollama",
-    badge: "💻 CODER PRO",
-    size_label: "~9.0 GB · 14B",
-    context_window: 32768,
-    recommended_for: ["code", "word"],
-    command: "ollama run qwen2.5-coder:14b",
-    url: "https://ollama.com/library/qwen2.5-coder:14b",
-    description:
-      "Modelo avanzado de programación, arquitectura de software, refactorización y documentación técnica estructurada.",
+    gguf_repo: "bartowski/Qwen2.5-32B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Rendimiento parejo a modelos comerciales cerrados. Pensado para workstations o servidores con alta VRAM.",
     selectable: true,
     featured: false
   },
@@ -298,8 +259,26 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["code", "word"],
     command: "ollama run qwen2.5-coder:7b",
     url: "https://ollama.com/library/qwen2.5-coder:7b",
-    description:
-      "Especializado en generación técnica, estructuración OpenXML/JSON, tablas complejas y análisis de datos.",
+    gguf_repo: "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Especializado en generación técnica, estructuración JSON/OpenXML, tablas complejas y análisis de código.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5-coder:14b",
+    name: "Qwen 2.5 Coder (14B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "💻 CODER AVANZADO",
+    size_label: "~9.0 GB · 14B",
+    context_window: 32768,
+    recommended_for: ["code", "word"],
+    command: "ollama run qwen2.5-coder:14b",
+    url: "https://ollama.com/library/qwen2.5-coder:14b",
+    gguf_repo: "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Arquitectura, auditoría técnica y generación de software compleja con gran precisión sintáctica.",
     selectable: true,
     featured: false
   },
@@ -308,14 +287,15 @@ const BUILTIN_MODEL_CATALOG = [
     name: "Qwen 2.5 Coder (3B)",
     family: "Qwen 2.5",
     tab: "ollama",
-    badge: "💻 CÓDIGO LIGERO",
+    badge: "⚡ CODER COMPACTO",
     size_label: "~1.9 GB · 3B",
     context_window: 32768,
     recommended_for: ["code", "chat"],
     command: "ollama run qwen2.5-coder:3b",
     url: "https://ollama.com/library/qwen2.5-coder:3b",
-    description:
-      "Asistente de código veloz para equipos con memoria limitada y consultas rápidas de desarrollo.",
+    gguf_repo: "bartowski/Qwen2.5-Coder-3B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Asistente de código rápido de bajo consumo ideal para edición ágil y scripts locales.",
     selectable: true,
     featured: false
   },
@@ -330,8 +310,94 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["code"],
     command: "ollama run qwen2.5-coder:1.5b",
     url: "https://ollama.com/library/qwen2.5-coder:1.5b",
-    description:
-      "Variante ultraligera de programación para equipos modestos o respuestas instantáneas.",
+    gguf_repo: "bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Variante ultraligera de programación para equipos modestos o respuestas instantáneas.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5:1.5b",
+    name: "Qwen 2.5 (1.5B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "⚡ ULTRA LIGERO",
+    size_label: "~1.0 GB · 1.5B",
+    context_window: 32768,
+    recommended_for: ["chat"],
+    command: "ollama run qwen2.5:1.5b",
+    url: "https://ollama.com/library/qwen2.5:1.5b",
+    gguf_repo: "bartowski/Qwen2.5-1.5B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Diseñado para ejecución rápida en CPU o equipos con memoria restringida.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen2.5:0.5b",
+    name: "Qwen 2.5 (0.5B)",
+    family: "Qwen 2.5",
+    tab: "ollama",
+    badge: "🪶 MÍNIMO RECURSOS",
+    size_label: "~400 MB · 0.5B",
+    context_window: 32768,
+    recommended_for: ["chat"],
+    command: "ollama run qwen2.5:0.5b",
+    url: "https://ollama.com/library/qwen2.5:0.5b",
+    gguf_repo: "bartowski/Qwen2.5-0.5B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Huella mínima para pruebas rápidas y hardware muy limitado.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "qwen3:8b",
+    name: "Qwen 3 (8B)",
+    family: "Qwen 3",
+    tab: "reasoning",
+    badge: "⭐ NUEVA GENERACIÓN",
+    size_label: "~5.2 GB · 8B",
+    context_window: 40960,
+    recommended_for: ["word", "powerpoint", "chat", "code"],
+    command: "ollama run qwen3:8b",
+    url: "https://ollama.com/library/qwen3:8b",
+    gguf_repo: "unsloth/Qwen3-8B-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Generación Qwen 3 con salto notable en razonamiento, seguimiento de instrucciones y redacción en español.",
+    selectable: true,
+    featured: true
+  },
+  {
+    id: "gemma3:4b",
+    name: "Gemma 3 (4B)",
+    family: "Gemma 3",
+    tab: "reasoning",
+    badge: "GOOGLE GEMMA 3",
+    size_label: "~3.3 GB · 4B",
+    context_window: 131072,
+    recommended_for: ["word", "powerpoint", "chat"],
+    command: "ollama run gemma3:4b",
+    url: "https://ollama.com/library/gemma3:4b",
+    gguf_repo: "bartowski/google_gemma-3-4b-it-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo compacto de Google con ventana extendida de 128K tokens y gran fluidez multilingüe.",
+    selectable: true,
+    featured: false
+  },
+  {
+    id: "gemma3:12b",
+    name: "Gemma 3 (12B)",
+    family: "Gemma 3",
+    tab: "reasoning",
+    badge: "GEMMA 3 PRO",
+    size_label: "~8.1 GB · 12B",
+    context_window: 131072,
+    recommended_for: ["word", "powerpoint", "chat"],
+    command: "ollama run gemma3:12b",
+    url: "https://ollama.com/library/gemma3:12b",
+    gguf_repo: "bartowski/google_gemma-3-12b-it-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Excelente estructuración editorial y síntesis de documentos extensos gracias a su contexto de 128K.",
     selectable: true,
     featured: false
   },
@@ -346,40 +412,43 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["chat", "word"],
     command: "ollama run llama3.2:latest",
     url: "https://ollama.com/library/llama3.2",
-    description:
-      "Modelo compacto oficial de Meta optimizado para diálogo ágil y resúmenes locales.",
+    gguf_repo: "bartowski/Llama-3.2-3B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo compacto oficial de Meta optimizado para diálogo ágil y resúmenes locales.",
     selectable: true,
     featured: false
   },
   {
     id: "llama3.2:3b",
-    name: "Meta Llama 3.2 (3B)",
+    name: "Llama 3.2 (3B)",
     family: "Llama",
     tab: "ollama",
-    badge: "LLAMA 3.2 · COMPACTO",
+    badge: "LLAMA COMPACTO",
     size_label: "~2.0 GB · 3B",
     context_window: 131072,
-    recommended_for: ["chat", "powerpoint"],
+    recommended_for: ["chat", "word"],
     command: "ollama run llama3.2:3b",
     url: "https://ollama.com/library/llama3.2:3b",
-    description:
-      "Modelo compacto de Meta con contexto extendido de 128k para resúmenes rápidos y seguimiento de instrucciones.",
+    gguf_repo: "bartowski/Llama-3.2-3B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Versión explícita de 3B parámetros de Meta Llama 3.2 para equipos portátiles.",
     selectable: true,
     featured: false
   },
   {
     id: "llama3.1:8b",
-    name: "Meta Llama 3.1 (8B)",
+    name: "Llama 3.1 (8B)",
     family: "Llama",
     tab: "ollama",
-    badge: "LLAMA 3.1 · 128K",
+    badge: "LLAMA 8B",
     size_label: "~4.9 GB · 8B",
     context_window: 131072,
-    recommended_for: ["chat", "word"],
+    recommended_for: ["word", "powerpoint", "chat"],
     command: "ollama run llama3.1:8b",
     url: "https://ollama.com/library/llama3.1:8b",
-    description:
-      "Modelo equilibrado de propósito general con ventana de contexto amplia y sólido desempeño multilingüe.",
+    gguf_repo: "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo versátil de Meta de 8B con soporte extendido de contexto para redacción y análisis.",
     selectable: true,
     featured: false
   },
@@ -394,8 +463,9 @@ const BUILTIN_MODEL_CATALOG = [
     recommended_for: ["chat", "word"],
     command: "ollama run mistral:latest",
     url: "https://ollama.com/library/mistral",
-    description:
-      "Clásico modelo europeo de 7B equilibrado para conversación y redacción concisa.",
+    gguf_repo: "bartowski/Mistral-7B-Instruct-v0.3-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Clásico modelo europeo de 7B equilibrado para conversación y redacción concisa.",
     selectable: true,
     featured: false
   },
@@ -404,178 +474,136 @@ const BUILTIN_MODEL_CATALOG = [
     name: "Mistral NeMo (12B)",
     family: "Mistral",
     tab: "ollama",
-    badge: "MISTRAL NEMO · 128K",
+    badge: "MULTILINGÜE 128K",
     size_label: "~7.1 GB · 12B",
     context_window: 131072,
-    recommended_for: ["word", "chat"],
+    recommended_for: ["word", "powerpoint", "chat"],
     command: "ollama run mistral-nemo:latest",
     url: "https://ollama.com/library/mistral-nemo",
-    description:
-      "Modelo de 12B desarrollado con NVIDIA optimizado para redacción multilingüe y análisis de documentos largos.",
+    gguf_repo: "bartowski/Mistral-Nemo-Instruct-2407-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo de 12B desarrollado por Mistral AI y NVIDIA con sólido desempeño en español y contexto largo.",
     selectable: true,
     featured: false
   },
-
-  // Razonamiento & Compactos (tab: "reasoning" -> #tab-specialized)
   {
     id: "qwen3.5:4b",
-    name: "Qwen 3.5 (4B Edge)",
-    family: "Qwen 3",
+    name: "Qwen 3.5 (4B)",
+    family: "Qwen 3.5",
     tab: "reasoning",
-    badge: "⭐ QWEN 3.5 MULTIMODAL",
+    badge: "⭐ QWEN 3.5 COMPACTO",
     size_label: "~3.4 GB · 4B",
     context_window: 131072,
-    recommended_for: ["word", "powerpoint", "chat"],
+    recommended_for: ["chat", "word", "powerpoint", "code"],
     command: "ollama run qwen3.5:4b",
     url: "https://ollama.com/library/qwen3.5:4b",
-    description:
-      "Nueva generación Qwen 3.5 de 4B parámetros con razonamiento híbrido, alta precisión en español y excelente velocidad local.",
-    selectable: true,
-    featured: true
-  },
-  {
-    id: "qwen3:8b",
-    name: "Qwen 3 (8B Reasoning)",
-    family: "Qwen 3",
-    tab: "reasoning",
-    badge: "QWEN 3 · RAZONAMIENTO",
-    size_label: "~5.2 GB · 8B",
-    context_window: 40960,
-    recommended_for: ["word", "powerpoint", "code"],
-    command: "ollama run qwen3:8b",
-    url: "https://ollama.com/library/qwen3:8b",
-    description:
-      "Modelo Qwen 3 de 8B con soporte nativo de modo pensamiento para síntesis compleja, análisis y redacción ejecutiva.",
+    gguf_repo: "unsloth/Qwen3.5-4B-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo Qwen 3.5 compacto de alta densidad cognitiva, ideal para razonamiento fluido y baja latencia.",
     selectable: true,
     featured: true
   },
   {
     id: "qwen3:4b",
-    name: "Qwen 3 (4B Compact)",
+    name: "Qwen 3 (4B)",
     family: "Qwen 3",
     tab: "reasoning",
-    badge: "QWEN 3 · COMPACTO",
+    badge: "QWEN 3 COMPACTO",
     size_label: "~2.6 GB · 4B",
     context_window: 40960,
-    recommended_for: ["chat", "word", "powerpoint"],
+    recommended_for: ["chat", "word", "code"],
     command: "ollama run qwen3:4b",
     url: "https://ollama.com/library/qwen3:4b",
-    description:
-      "Equilibrio sobresaliente entre tamaño compacto y capacidad de razonamiento estructurado en español.",
+    gguf_repo: "unsloth/Qwen3-4B-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Equilibrio excepcional entre tamaño de descarga, velocidad de respuesta y razonamiento estructurado.",
     selectable: true,
     featured: false
   },
   {
     id: "qwen3:1.7b",
-    name: "Qwen 3 (1.7B Ultra-Fast)",
+    name: "Qwen 3 (1.7B)",
     family: "Qwen 3",
     tab: "reasoning",
-    badge: "⚡ QWEN 3 · 1.7B",
+    badge: "⚡ ULTRA RÁPIDO",
     size_label: "~1.4 GB · 1.7B",
     context_window: 40960,
     recommended_for: ["chat"],
     command: "ollama run qwen3:1.7b",
     url: "https://ollama.com/library/qwen3:1.7b",
-    description:
-      "Inferencia instantánea para hardware modesto y respuestas ágiles sin sacrificar formato Markdown.",
-    selectable: true,
-    featured: false
-  },
-  {
-    id: "hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
-    name: "LiquidAI / LFM3-1.7B-GGUF",
-    family: "LiquidAI",
-    tab: "reasoning",
-    badge: "⚡ LIQUID AI · EDGE",
-    size_label: "~1.1 GB · 1.7B Q4_K_M",
-    context_window: 32768,
-    recommended_for: ["chat", "powerpoint"],
-    command: "ollama run hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
-    url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF",
-    description:
-      "Modelo Liquid Foundation Model 3 de 1.7B cuantizado en Q4_K_M para latencia ultra baja y ejecución on-device.",
-    selectable: true,
-    featured: true
-  },
-  {
-    id: "gemma3:4b",
-    name: "Google Gemma 3 (4B)",
-    family: "Gemma 3",
-    tab: "reasoning",
-    badge: "GEMMA 3 · MULTILINGÜE",
-    size_label: "~3.3 GB · 4B",
-    context_window: 131072,
-    recommended_for: ["word", "powerpoint", "chat"],
-    command: "ollama run gemma3:4b",
-    url: "https://ollama.com/library/gemma3:4b",
-    description:
-      "Arquitectura Gemma 3 de Google con ventana de contexto de 128k ideal para estructurar presentaciones y documentos.",
-    selectable: true,
-    featured: false
-  },
-  {
-    id: "gemma3:12b",
-    name: "Google Gemma 3 (12B)",
-    family: "Gemma 3",
-    tab: "reasoning",
-    badge: "GEMMA 3 · ALTA CALIDAD",
-    size_label: "~8.1 GB · 12B",
-    context_window: 131072,
-    recommended_for: ["word", "powerpoint"],
-    command: "ollama run gemma3:12b",
-    url: "https://ollama.com/library/gemma3:12b",
-    description:
-      "Redacción fluida, síntesis documental extensa y alta coherencia narrativa para reportes profesionales.",
+    gguf_repo: "unsloth/Qwen3-1.7B-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo sub-2B de la serie Qwen 3 para respuestas inmediatas en laptops o CPU.",
     selectable: true,
     featured: false
   },
   {
     id: "deepseek-r1:7b",
-    name: "DeepSeek-R1 (7B Distill)",
+    name: "DeepSeek-R1 (7B)",
     family: "DeepSeek-R1",
     tab: "reasoning",
-    badge: "🧠 CHAIN OF THOUGHT",
+    badge: "🧠 CHAIN-OF-THOUGHT",
     size_label: "~4.7 GB · 7B",
     context_window: 32768,
-    recommended_for: ["code", "word", "chat"],
+    recommended_for: ["chat", "code", "word"],
     command: "ollama run deepseek-r1:7b",
     url: "https://ollama.com/library/deepseek-r1:7b",
-    description:
-      "Razonamiento analítico paso a paso (Chain-of-Thought) destilado para resolución de problemas lógicos y técnicos.",
+    gguf_repo: "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Razonamiento paso a paso destilado sobre Qwen para análisis lógico, matemáticas y arquitectura.",
     selectable: true,
     featured: false
   },
   {
     id: "deepseek-r1:8b",
-    name: "DeepSeek-R1 (8B Distill)",
+    name: "DeepSeek-R1 (8B)",
     family: "DeepSeek-R1",
     tab: "reasoning",
-    badge: "🧠 REASONING PRO",
+    badge: "🧠 COT LLaMA-8B",
     size_label: "~4.9 GB · 8B",
     context_window: 32768,
-    recommended_for: ["code", "word", "chat"],
+    recommended_for: ["chat", "code", "word"],
     command: "ollama run deepseek-r1:8b",
     url: "https://ollama.com/library/deepseek-r1:8b",
-    description:
-      "Variante destilada de 8B sobre Llama 3.1 orientada a análisis lógico profundo, matemáticas y auditoría técnica.",
+    gguf_repo: "bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Variante DeepSeek-R1 de 8B parámetros enfocada en deducción analítica y resolución de problemas.",
     selectable: true,
     featured: false
   },
   {
     id: "phi4-mini:latest",
-    name: "Microsoft Phi-4 Mini (3.8B)",
+    name: "Phi-4 Mini (3.8B)",
     family: "Phi-4",
     tab: "reasoning",
-    badge: "PHI-4 · COMPACTO",
+    badge: "MICROSOFT PHI-4",
     size_label: "~2.5 GB · 3.8B",
     context_window: 131072,
-    recommended_for: ["code", "chat", "word"],
+    recommended_for: ["chat", "code", "word"],
     command: "ollama run phi4-mini:latest",
     url: "https://ollama.com/library/phi4-mini",
-    description:
-      "Modelo compacto de Microsoft optimizado para razonamiento lógico, matemáticas, código y salidas JSON estructuradas.",
+    gguf_repo: "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo compacto de Microsoft con sólida lógica matemática, código y seguimiento estricto de esquemas JSON.",
     selectable: true,
     featured: false
+  },
+  {
+    id: "hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+    name: "LiquidAI LFM3 (1.7B GGUF)",
+    family: "LiquidAI",
+    tab: "reasoning",
+    badge: "⚡ EDGE ULTRA-RÁPIDO",
+    size_label: "~1.1 GB · 1.7B Q4_K_M",
+    context_window: 32768,
+    recommended_for: ["chat"],
+    command: "ollama run hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+    url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF",
+    gguf_repo: "LiquidAI/LFM3-1.7B-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Modelo Liquid Foundation Model 3 de 1.7B cuantizado en Q4_K_M para latencia mínima y ejecución local instantánea.",
+    selectable: true,
+    featured: true
   }
 ];
 
@@ -583,169 +611,191 @@ const BUILTIN_HUB_RESOURCES = [
   {
     id: "hf-shebxyd-profile",
     name: "Perfil y Librerías de shebxyd",
+    family: "shebxyd Edge",
     tab: "shebxyd",
     badge: "PERFIL EN HUGGING FACE",
     size_label: "Hugging Face Hub",
-    description:
-      "Perfil completo en Hugging Face con modelos Edge, tarjetas de modelo, cuantizaciones GGUF y actualizaciones.",
     command: "",
     url: "https://huggingface.co/shebxyd",
     link_label: "Abrir huggingface.co/shebxyd ↗",
+    description: "Perfil completo en Hugging Face con modelos Edge, tarjetas de modelo, cuantizaciones GGUF y actualizaciones.",
     selectable: false,
+    featured: true,
     primary: true
   },
   {
     id: "hf-qwen25-7b",
     name: "Qwen2.5-7B-Instruct",
+    family: "Qwen 2.5",
     tab: "huggingface",
     badge: "OFICIAL SAFETENSORS",
     size_label: "Hugging Face",
-    description:
-      "Pesos oficiales en formato SafeTensors / PyTorch / Transformers. Ideal para vLLM, TGI, SGLang o pipelines en Python.",
     command: "",
     url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct",
     link_label: "Abrir en Hugging Face ↗",
+    description: "Pesos oficiales en formato SafeTensors / PyTorch / Transformers. Ideal para vLLM, TGI, SGLang o pipelines en Python.",
     selectable: false,
+    featured: false,
     primary: true
   },
   {
     id: "hf-qwen3-collection",
     name: "Colección Oficial Qwen 3",
+    family: "Qwen 3",
     tab: "huggingface",
     badge: "COLECCIÓN QWEN 3",
     size_label: "0.6B a 235B",
-    description:
-      "Familia oficial Qwen 3 en Hugging Face con modelos híbridos de razonamiento y variantes optimizadas para español.",
     command: "",
     url: "https://huggingface.co/collections/Qwen/qwen3-67dd247413f0e2e4f653967f",
     link_label: "Ver Colección Qwen 3 ↗",
+    description: "Familia oficial Qwen 3 en Hugging Face con modelos híbridos de razonamiento y variantes optimizadas para español.",
     selectable: false,
+    featured: true,
     primary: true
   },
   {
     id: "hf-gemma3-collection",
     name: "Colección Oficial Google Gemma 3",
+    family: "Gemma 3",
     tab: "huggingface",
     badge: "GOOGLE GEMMA 3",
     size_label: "1B a 27B",
-    description:
-      "Modelos multilingües Gemma 3 con ventana de contexto de 128k tokens para análisis documental extenso.",
     command: "",
     url: "https://huggingface.co/collections/google/gemma-3-release-67c6c6f89c4f76621268bb6d",
     link_label: "Ver Gemma 3 en HF ↗",
+    description: "Modelos multilingües Gemma 3 con ventana de contexto de 128k tokens para análisis documental extenso.",
     selectable: false,
+    featured: false,
     primary: false
   },
   {
     id: "hf-deepseek-r1",
     name: "DeepSeek-R1 Distill Series",
+    family: "DeepSeek-R1",
     tab: "huggingface",
     badge: "REASONING OPEN-WEIGHT",
     size_label: "1.5B a 70B",
-    description:
-      "Pesos oficiales destilados de DeepSeek-R1 orientados a razonamiento lógico, código y síntesis analítica.",
     command: "",
     url: "https://huggingface.co/deepseek-ai/DeepSeek-R1",
     link_label: "Ver DeepSeek-R1 en HF ↗",
+    description: "Pesos oficiales destilados de DeepSeek-R1 orientados a razonamiento lógico, código y síntesis analítica.",
     selectable: false,
+    featured: false,
     primary: false
   },
   {
     id: "hf-phi4-mini",
     name: "Microsoft Phi-4-mini-instruct",
+    family: "Phi-4",
     tab: "huggingface",
     badge: "MICROSOFT PHI-4",
     size_label: "3.8B SafeTensors",
-    description:
-      "Pesos oficiales de Phi-4 Mini con soporte multilingüe, razonamiento lógico y baja huella de memoria.",
     command: "",
     url: "https://huggingface.co/microsoft/Phi-4-mini-instruct",
     link_label: "Ver Phi-4 Mini en HF ↗",
+    description: "Pesos oficiales de Phi-4 Mini con soporte multilingüe, razonamiento lógico y baja huella de memoria.",
     selectable: false,
+    featured: false,
     primary: false
   },
   {
     id: "hf-qwen25-collection",
     name: "Colección Oficial Qwen 2.5",
+    family: "Qwen 2.5",
     tab: "huggingface",
     badge: "COLECCIÓN COMPLETA",
     size_label: "0.5B a 72B",
-    description:
-      "Colección completa oficial en Hugging Face: modelos base, instruct, matemáticos y especializados en código.",
     command: "",
     url: "https://huggingface.co/collections/Qwen/qwen25-66e2f12258ff0ad1c9119c81",
     link_label: "Ver Colección Completa ↗",
+    description: "Colección completa oficial en Hugging Face: modelos base, instruct, matemáticos y especializados en código.",
     selectable: false,
+    featured: false,
     primary: true
   },
   {
     id: "gguf-bartowski-qwen25-7b",
     name: "bartowski / Qwen2.5-7B-Instruct-GGUF",
+    family: "Qwen 2.5",
     tab: "finetuning",
     badge: "GGUF // CUANTIZADO",
     size_label: "Q4_K_M, Q5_K_M, Q8_0",
-    description:
-      "Las cuantizaciones GGUF más estables del ecosistema. Listas para llama.cpp, Ollama (Modelfile) y LM Studio.",
     command: "",
     url: "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF",
+    gguf_repo: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
     link_label: "Descargar GGUF en HF ↗",
+    description: "Las cuantizaciones GGUF más estables del ecosistema. Listas para llama.cpp, Ollama (Modelfile) y LM Studio.",
     selectable: false,
+    featured: true,
     primary: false
   },
   {
     id: "gguf-unsloth-qwen3",
     name: "unsloth / Qwen3-8B-GGUF",
+    family: "Qwen 3",
     tab: "finetuning",
     badge: "UNSLOTH // DYNAMIC GGUF",
     size_label: "Q4_K_M / Dynamic 2.0",
-    description:
-      "Cuantizaciones dinámicas de Unsloth para inferencia veloz y preservación de precisión en razonamiento.",
     command: "",
     url: "https://huggingface.co/unsloth/Qwen3-8B-GGUF",
+    gguf_repo: "unsloth/Qwen3-8B-GGUF",
+    gguf_quant: "Q4_K_M",
     link_label: "Descargar Unsloth Qwen3 ↗",
+    description: "Cuantizaciones dinámicas de Unsloth para inferencia veloz y preservación de precisión en razonamiento.",
     selectable: false,
+    featured: true,
     primary: false
   },
   {
     id: "gguf-liquid-lfm3",
     name: "LiquidAI / LFM3-1.7B-GGUF",
+    family: "LiquidAI",
     tab: "finetuning",
     badge: "EDGE // Q4_K_M",
     size_label: "1.7B GGUF",
-    description:
-      "Cuantización oficial GGUF de Liquid Foundation Model 3 ejecutable directamente desde Ollama.",
     command: "ollama run hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
     url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF",
+    gguf_repo: "LiquidAI/LFM3-1.7B-GGUF",
+    gguf_quant: "Q4_K_M",
     link_label: "Ver LiquidAI GGUF ↗",
+    description: "Cuantización oficial GGUF de Liquid Foundation Model 3 ejecutable directamente desde Ollama.",
     selectable: false,
+    featured: false,
     primary: false
   },
   {
     id: "gguf-bartowski-coder",
     name: "bartowski / Qwen2.5-Coder-7B-GGUF",
+    family: "Qwen 2.5",
     tab: "finetuning",
     badge: "GGUF CODER",
     size_label: "Q4_K_M a Q8_0",
-    description:
-      "Versión cuantizada en formato GGUF del modelo especializado de programación y análisis técnico.",
     command: "",
     url: "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+    gguf_repo: "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+    gguf_quant: "Q4_K_M",
     link_label: "Descargar Coder GGUF ↗",
+    description: "Versión cuantizada en formato GGUF del modelo especializado de programación y análisis técnico.",
     selectable: false,
+    featured: false,
     primary: false
   },
   {
     id: "gguf-tobias-uncensored",
     name: "TobiasLogic / qwen-2.5-coder-Uncensored",
+    family: "Qwen 2.5",
     tab: "finetuning",
     badge: "FINE-TUNING COMUNITARIO",
     size_label: "Fine-Tuned GGUF",
-    description:
-      "Adaptación afinada orientada a tareas técnicas avanzadas y análisis de sistemas.",
     command: "ollama run hf.co/TobiasLogic/qwen-2.5-coder-Uncensored:Q4_K_M",
     url: "https://huggingface.co/TobiasLogic/qwen-2.5-coder-Uncensored",
+    gguf_repo: "TobiasLogic/qwen-2.5-coder-Uncensored",
+    gguf_quant: "Q4_K_M",
     link_label: "Ver en Hugging Face ↗",
+    description: "Adaptación afinada orientada a tareas técnicas avanzadas y análisis de sistemas.",
     selectable: false,
+    featured: false,
     primary: false
   }
 ];
@@ -756,72 +806,78 @@ const BUILTIN_HUB_WORKFLOWS = [
     title: "Informe Técnico de Arquitectura (.docx)",
     badge: "ARQUITECTURA • WORD",
     doc_type: "word",
-    template: "Tech_Documento_Arquitectura_Sistema.dotx",
+    format: "word",
     model: "qwen2.5:7b",
-    description:
-      "Genera un documento de arquitectura de software con contexto, decisiones de diseño (ADR), diagramas textuales y plan de despliegue.",
-    prompt:
-      "Elabora un Documento de Arquitectura de Sistema detallado que incluya resumen ejecutivo, arquitectura lógica y física, decisiones técnicas (ADR), seguridad, observabilidad y estrategia de despliegue."
+    recommended_model: "qwen2.5:7b",
+    template: "Tech_Documento_Arquitectura_Sistema.dotx",
+    description: "Genera un documento de arquitectura de software con contexto, decisiones de diseño (ADR), diagramas textuales y plan de despliegue.",
+    prompt: "Elabora un Documento de Arquitectura de Sistema detallado que incluya resumen ejecutivo, arquitectura lógica y física, decisiones técnicas (ADR), seguridad, observabilidad y estrategia de despliegue.",
+    topic: "Arquitectura de Sistema Distribuido Escalable y Observabilidad"
   },
   {
     id: "wf-pitch-exec",
     title: "Propuesta Comercial Ejecutiva (.pptx)",
     badge: "VENTAS • POWERPOINT",
     doc_type: "powerpoint",
-    template: "Marketing_Pitch_Comercial_Ventas.potx",
+    format: "powerpoint",
     model: "qwen3:8b",
-    description:
-      "Estructura una presentación ejecutiva de alto impacto con diagnóstico, propuesta de valor, ROI proyectado y plan de implementación.",
-    prompt:
-      "Crea una presentación ejecutiva de propuesta comercial con 7 diapositivas: portada, problemática del cliente, solución propuesta, arquitectura de valor, casos de éxito, retorno de inversión y próximos pasos."
+    recommended_model: "qwen3:8b",
+    template: "Marketing_Pitch_Comercial_Ventas.potx",
+    description: "Estructura una presentación ejecutiva de alto impacto con diagnóstico, propuesta de valor, ROI proyectado y plan de implementación.",
+    prompt: "Crea una presentación ejecutiva de propuesta comercial con 7 diapositivas: portada, problemática del cliente, solución propuesta, arquitectura de valor, casos de éxito, retorno de inversión y próximos pasos.",
+    topic: "Propuesta Comercial y Estrategia de Transformación Digital B2B"
   },
   {
     id: "wf-code-audit",
     title: "Auditoría de Código y Seguridad",
     badge: "CÓDIGO • CHAT",
     doc_type: "",
-    template: "",
+    format: "chat",
     model: "qwen2.5-coder:7b",
-    description:
-      "Revisa módulos de código o archivos adjuntos buscando vulnerabilidades, cuellos de botella de latencia y mejoras de mantenibilidad.",
-    prompt:
-      "Realiza una auditoría técnica exhaustiva del código o sistema descrito: identifica riesgos de seguridad, cuellos de botella de rendimiento, errores de manejo de estado y propón parches concretos."
+    recommended_model: "qwen2.5-coder:7b",
+    template: "",
+    description: "Revisa módulos de código o archivos adjuntos buscando vulnerabilidades, cuellos de botella de latencia y mejoras de mantenibilidad.",
+    prompt: "Realiza una auditoría técnica exhaustiva del código o sistema descrito: identifica riesgos de seguridad, cuellos de botella de rendimiento, errores de manejo de estado y propón parches concretos.",
+    topic: "Realiza una auditoría técnica exhaustiva del código o sistema descrito: identifica riesgos de seguridad, cuellos de botella de rendimiento, errores de manejo de estado y propón parches concretos."
   },
   {
     id: "wf-apa7-synthesis",
     title: "Síntesis Académica APA 7 (.docx)",
     badge: "ACADÉMICO • WORD",
     doc_type: "word",
-    template: "APA7_Ensayo_Academico.dotx",
+    format: "word",
     model: "qwen3.5:4b",
-    description:
-      "Redacta un ensayo académico riguroso con estructura APA 7ma edición, tesis central, desarrollo argumentativo y referencias.",
-    prompt:
-      "Redacta un ensayo académico con normas APA 7ma edición sobre el impacto de los modelos de lenguaje locales (Edge AI) en la privacidad institucional y la productividad documental."
+    recommended_model: "qwen3.5:4b",
+    template: "APA7_Ensayo_Academico.dotx",
+    description: "Redacta un ensayo académico riguroso con estructura APA 7ma edición, tesis central, desarrollo argumentativo y referencias.",
+    prompt: "Redacta un ensayo académico con normas APA 7ma edición sobre el impacto de los modelos de lenguaje locales (Edge AI) en la privacidad institucional y la productividad documental.",
+    topic: "Impacto de los Modelos de Lenguaje Locales (Edge AI) en la Privacidad y Productividad Documental"
   },
   {
     id: "wf-business-plan",
     title: "Plan de Negocios & Análisis FODA (.docx)",
     badge: "NEGOCIOS • WORD",
     doc_type: "word",
-    template: "Corporativo_Plan_Negocios.dotx",
+    format: "word",
     model: "deepseek-r1:7b",
-    description:
-      "Construye un plan corporativo completo con análisis FODA, modelo operativo, métricas financieras y hoja de ruta trimestral.",
-    prompt:
-      "Elabora un Plan Integral de Negocios corporativo con análisis FODA, propuesta de valor, segmentación de mercado, estructura operativa, KPIs clave y proyección financiera a 12 meses."
+    recommended_model: "deepseek-r1:7b",
+    template: "Corporativo_Plan_Negocios.dotx",
+    description: "Construye un plan corporativo completo con análisis FODA, modelo operativo, métricas financieras y hoja de ruta trimestral.",
+    prompt: "Elabora un Plan Integral de Negocios corporativo con análisis FODA, propuesta de valor, segmentación de mercado, estructura operativa, KPIs clave y proyección financiera a 12 meses.",
+    topic: "Plan Integral de Negocios Corporativo y Análisis FODA"
   },
   {
     id: "wf-startup-deck",
     title: "Pitch Deck Startup Tecnológica (.pptx)",
     badge: "STARTUP • POWERPOINT",
     doc_type: "powerpoint",
-    template: "Tech_Pitch_Deck_Startup.potx",
+    format: "powerpoint",
     model: "gemma3:4b",
-    description:
-      "Diseña un deck de inversión para startup tecnológica con tracción, tamaño de mercado, diferenciación y ronda de crecimiento.",
-    prompt:
-      "Genera un Pitch Deck de 8 diapositivas para una startup de automatización documental privada: problema, solución, demostración de producto, mercado TAM/SAM/SOM, tracción, ventaja competitiva, equipo y solicitud de inversión."
+    recommended_model: "gemma3:4b",
+    template: "Tech_Pitch_Deck_Startup.potx",
+    description: "Diseña un deck de inversión para startup tecnológica con tracción, tamaño de mercado, diferenciación y ronda de crecimiento.",
+    prompt: "Genera un Pitch Deck de 8 diapositivas para una startup de automatización documental privada: problema, solución, demostración de producto, mercado TAM/SAM/SOM, tracción, ventaja competitiva, equipo y solicitud de inversión.",
+    topic: "Pitch Deck de Startup de Automatización Documental Privada"
   }
 ];
 
@@ -847,6 +903,7 @@ const state = {
   lastQuotaWarningAt: 0,
   lastDropdownSignature: "",
   lastHubSignature: "",
+  activeDownloads: {},
   viewer: {
     filePath: "",
     snapshot: null,
@@ -880,15 +937,30 @@ document.addEventListener("DOMContentLoaded", async () => {
     renderActiveConversation();
   }
 
+  let tauriPortReady = true;
   const tauriInvoke = getTauriInvoke();
   if (tauriInvoke) {
     try {
       const boundPort = await tauriInvoke("get_api_port");
       if (typeof boundPort === "number" && boundPort > 0 && boundPort <= 65535) {
         API_BASE = `http://127.0.0.1:${boundPort}`;
+      } else {
+        tauriPortReady = false;
+        API_BASE = "";
+        if (dom.statusDot) dom.statusDot.className = "status-dot offline";
+        if (dom.statusText) dom.statusText.textContent = "Error de puerto del puente local";
+        showToast("El servidor local Kofu no reportó un puerto válido (puerto 0).", "error");
       }
-    } catch (_) {}
+    } catch (err) {
+      tauriPortReady = false;
+      API_BASE = "";
+      if (dom.statusDot) dom.statusDot.className = "status-dot offline";
+      if (dom.statusText) dom.statusText.textContent = "Error al conectar con el puente Tauri";
+      showToast(`No se pudo inicializar el puerto local de Kofu: ${err?.message || err}`, "error");
+    }
   }
+
+  if (!tauriPortReady) return;
 
   await Promise.all([
     checkLocalEngineHealth(true, false),
@@ -1457,6 +1529,61 @@ function bindEvents() {
     });
   });
 
+  // Delegación global para descargas nativas y enlaces externos en Tauri WebView
+  document.addEventListener("click", async (e) => {
+    const downloadAnchor = e.target.closest(".download-action-btn[href], .template-download-btn[href]");
+    if (downloadAnchor) {
+      const invoke = getTauriInvoke();
+      if (!invoke) return;
+      const rawHref = downloadAnchor.getAttribute("href") || "";
+      if (!rawHref || rawHref === "#") return;
+      e.preventDefault();
+      const kind = downloadAnchor.classList.contains("template-download-btn") ? "package" : "output";
+      let filename = "";
+      try {
+        const parsed = new URL(downloadAnchor.href, window.location.origin);
+        const seg = parsed.pathname.split("/").filter(Boolean).pop() || "";
+        filename = decodeURIComponent(seg);
+      } catch (_) {
+        const seg = rawHref.split("?")[0].split("/").filter(Boolean).pop() || "";
+        filename = decodeURIComponent(seg);
+      }
+      if (!filename) {
+        filename = (downloadAnchor.getAttribute("download") || "").trim();
+      }
+      if (!filename) {
+        showToast("No se pudo determinar el nombre del archivo a guardar.", "error");
+        return;
+      }
+      try {
+        const savedPath = await invoke("save_file_as", { kind, filename });
+        if (savedPath !== null && savedPath !== undefined && savedPath !== "") {
+          showToast(`Archivo guardado en: ${savedPath}`, "success");
+        }
+      } catch (err) {
+        showToast(`No se pudo guardar el archivo: ${err?.message || err}`, "error");
+      }
+      return;
+    }
+
+    const externalAnchor = e.target.closest('a[target="_blank"][href]');
+    if (externalAnchor) {
+      const invoke = getTauriInvoke();
+      if (!invoke) return;
+      try {
+        const parsed = new URL(externalAnchor.href);
+        const isHttp = parsed.protocol === "https:" || parsed.protocol === "http:";
+        const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+        if (isHttp && !isLocal) {
+          e.preventDefault();
+          await invoke("open_external_url", { url: externalAnchor.href });
+        }
+      } catch (err) {
+        showToast(`No se pudo abrir el enlace externo: ${err?.message || err}`, "error");
+      }
+    }
+  });
+
   // Delegación de eventos dentro de #modelsModal para tarjetas dinámicas
   initModelsModalDelegation();
 
@@ -1467,7 +1594,7 @@ function bindEvents() {
 function applyComposerPreset({ prompt, docType = "", template = "", model = "" }) {
   if (dom.docTypeSelect) {
     dom.docTypeSelect.value = docType;
-    dom.templateWrapper.classList.toggle("hidden", !docType);
+    dom.templateWrapper.classList.toggle("hidden", !docType || docType === "excel");
     updateTemplateDropdown();
   }
 
@@ -1764,8 +1891,8 @@ async function handleFileSelection(e) {
       });
 
       if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.detail || `Error HTTP ${resp.status}`);
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody.detail || errBody.error || `Error HTTP ${resp.status}`);
       }
 
       const data = await resp.json();
@@ -2017,7 +2144,8 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
     model: state.params.model,
     api_key: state.params.mode === "online" ? state.params.apiKey : undefined,
     source_content: sourceContent || undefined,
-    ...buildInferenceOptionsPayload()
+    ...buildInferenceOptionsPayload(),
+    num_ctx: Math.max(state.params.numCtx || 4096, 4096)
   };
 
   try {
@@ -2097,11 +2225,28 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
         ? `${API_BASE}${rawDownloadUrl}`
         : rawDownloadUrl;
     const backupSaved = Boolean(resultData.backup_saved);
+    const hasSectionCount = typeof resultData.section_count === "number" && resultData.section_count > 0;
+    const hasWordCount = typeof resultData.word_count === "number" && resultData.word_count > 0;
+    const extensionLine = hasSectionCount && hasWordCount
+      ? `- **Extensión:** ${resultData.section_count} secciones (~${resultData.word_count} palabras)\n`
+      : hasSectionCount
+      ? `- **Extensión:** ${resultData.section_count} secciones\n`
+      : hasWordCount
+      ? `- **Extensión:** ~${resultData.word_count} palabras\n`
+      : "";
+    const ragSources = Array.isArray(resultData.rag_sources)
+      ? resultData.rag_sources.filter(Boolean)
+      : [];
+    const ragLine = ragSources.length > 0
+      ? `- **Fuentes RAG:** ${ragSources.slice(0, 6).join(", ")}\n`
+      : "";
 
     assistantMsg.content =
       `✅ **${docLabel} generado con éxito.**\n\n` +
       `- **Tema:** ${cleanTopic}\n` +
       (template && !isExcel ? `- **Plantilla aplicada:** \`${template.replace(/\.[^.]+$/, "")}\`\n` : "") +
+      extensionLine +
+      ragLine +
       (backupSaved ? `- **Copia de seguridad:** Guardada en la carpeta \`/archivos\`\n` : "");
 
     assistantMsg.downloadInfo = {
@@ -2463,9 +2608,10 @@ async function streamKofuChat(prompt, onChunk, onDone, signal) {
     });
     if (!fallbackResp.ok) {
       const errBody = await fallbackResp.json().catch(() => ({}));
-      const error = new Error(errBody.detail || `Error HTTP ${fallbackResp.status}`);
+      const errMsg = errBody.detail || errBody.error || `Error HTTP ${fallbackResp.status}`;
+      const error = new Error(errMsg);
       error.httpStatus = fallbackResp.status;
-      error.detail = errBody.detail;
+      error.detail = errMsg;
       throw error;
     }
     const data = await fallbackResp.json();
@@ -2475,9 +2621,10 @@ async function streamKofuChat(prompt, onChunk, onDone, signal) {
 
   if (!resp.ok) {
     const errBody = await resp.json().catch(() => ({}));
-    const error = new Error(errBody.detail || `Error HTTP ${resp.status}`);
+    const errMsg = errBody.detail || errBody.error || `Error HTTP ${resp.status}`;
+    const error = new Error(errMsg);
     error.httpStatus = resp.status;
-    error.detail = errBody.detail;
+    error.detail = errMsg;
     throw error;
   }
 
@@ -2490,9 +2637,10 @@ async function streamKofuChat(prompt, onChunk, onDone, signal) {
 
   await readSseStream(resp, (parsed) => {
     if (parsed.type === "error") {
-      const error = new Error(parsed.detail || "Error en streaming de Kofu.");
+      const errMsg = parsed.detail || parsed.error || "Error en streaming de Kofu.";
+      const error = new Error(errMsg);
       error.httpStatus = parsed.code;
-      error.detail = parsed.detail;
+      error.detail = errMsg;
       throw error;
     }
     if (parsed.type === "chunk" && typeof parsed.delta === "string" && parsed.delta) {
@@ -2758,9 +2906,15 @@ async function fetchModelsCatalog() {
     if (!res.ok) return;
     const data = await res.json();
     if (data && Array.isArray(data.models) && data.models.length > 0) {
+      const rawResources = Array.isArray(data.resources)
+        ? data.resources
+        : Array.isArray(data.hub_resources)
+        ? data.hub_resources
+        : BUILTIN_HUB_RESOURCES;
       const nextCatalog = {
         models: data.models,
-        hub_resources: Array.isArray(data.hub_resources) ? data.hub_resources : BUILTIN_HUB_RESOURCES,
+        resources: rawResources,
+        hub_resources: rawResources,
         workflows: Array.isArray(data.workflows) ? data.workflows : BUILTIN_HUB_WORKFLOWS
       };
       const prevInstalledKey = state.availableModels.join("\u0000");
@@ -2789,19 +2943,30 @@ async function checkLocalEngineHealth(populateModels = false, forceRefresh = fal
     if (res.ok) {
       const data = await res.json();
       const shortVer = String(data.version || "1.5").split(".").slice(0, 2).join(".") || "1.5";
+      const activeEngine = String(data.active_engine || "").toLowerCase();
+      const llamaRunning = Boolean(data.llama_server_running);
       const ollamaOk = Boolean(data.ollama_available);
+      const localGgufs = Array.isArray(data.local_ggufs) ? data.local_ggufs : [];
 
-      if (ollamaOk) {
+      let models =
+        Array.isArray(data.models) && data.models.length > 0
+          ? data.models
+          : Array.isArray(data.ollama_modelos_instalados) && data.ollama_modelos_instalados.length > 0
+          ? data.ollama_modelos_instalados
+          : Array.isArray(data.models)
+          ? data.models
+          : [];
+
+      if (activeEngine === "llama-server" || llamaRunning) {
         dom.statusDot.className = "status-dot online";
-        dom.statusText.textContent = `Kofu v${shortVer} • Ollama OK`;
+        dom.statusText.textContent = `Kofu v${shortVer} • llama.cpp OK`;
+      } else if (ollamaOk && (models.length > 0 || localGgufs.length > 0 || activeEngine === "ollama" || (!("models" in data) && !("ollama_modelos_instalados" in data)))) {
+        dom.statusDot.className = "status-dot online";
+        dom.statusText.textContent = `Kofu v${shortVer} • Ollama (Fallback)`;
       } else {
         dom.statusDot.className = "status-dot warning";
-        dom.statusText.textContent = "Kofu OK • Ollama desconectado";
+        dom.statusText.textContent = "Kofu OK • Sin modelo activo";
       }
-
-      let models = Array.isArray(data.ollama_modelos_instalados)
-        ? data.ollama_modelos_instalados
-        : [];
 
       if (forceRefresh) {
         const mRes = await fetch(`${API_BASE}/ollama/models`, {
@@ -3025,7 +3190,8 @@ function matchesHubSearch(item, query) {
 
 function buildModelOrResourceCardHtml(entry, installedList) {
   const isSelectable = entry.selectable === true && Boolean(entry.id);
-  const isInstalled = isSelectable ? (Boolean(entry.installed) || isModelInstalled(entry.id, installedList)) : false;
+  const isDownloadable = Boolean(entry.id) && (entry.selectable === true || Boolean(entry.gguf_repo));
+  const isInstalled = Boolean(entry.installed) || (isSelectable && isModelInstalled(entry.id, installedList));
   const badgeUpper = String(entry.badge || "").toUpperCase();
   let badgeVariant = "";
   if (badgeUpper.includes("CÓDIGO") || badgeUpper.includes("CODER") || badgeUpper.includes("REASON")) {
@@ -3065,6 +3231,17 @@ function buildModelOrResourceCardHtml(entry, installedList) {
     ? `<button type="button" class="btn-use-model" data-model="${escapeHtml(entry.id)}">Seleccionar en Kofu</button>`
     : "";
 
+  let downloadBtnHtml = "";
+  if (isDownloadable && !isInstalled) {
+    const activeDl = state.activeDownloads?.[entry.id];
+    if (activeDl && (activeDl.state === "queued" || activeDl.state === "downloading")) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(activeDl.progress_pct || 0))));
+      downloadBtnHtml = `<button type="button" class="btn-download-model model-link-btn" data-model="${escapeHtml(entry.id)}" data-downloading="true">Cancelar (${pct}%)</button>`;
+    } else {
+      downloadBtnHtml = `<button type="button" class="btn-download-model model-link-btn" data-model="${escapeHtml(entry.id)}">Descargar</button>`;
+    }
+  }
+
   const safeUrl = isSafeUrl(entry.url) ? entry.url : "";
   const linkLabel =
     entry.link_label ||
@@ -3089,6 +3266,7 @@ function buildModelOrResourceCardHtml(entry, installedList) {
       ${cmdHtml}
       <div class="model-card-actions">
         ${useModelBtnHtml}
+        ${downloadBtnHtml}
         ${linkHtml}
       </div>
     </div>
@@ -3140,7 +3318,11 @@ function renderModelsHub() {
   const query = state.hubSearchQuery || "";
   const installedList = state.availableModels || [];
   const models = Array.isArray(state.catalog?.models) ? state.catalog.models : BUILTIN_MODEL_CATALOG;
-  const resources = Array.isArray(state.catalog?.hub_resources) ? state.catalog.hub_resources : BUILTIN_HUB_RESOURCES;
+  const resources = Array.isArray(state.catalog?.resources)
+    ? state.catalog.resources
+    : Array.isArray(state.catalog?.hub_resources)
+    ? state.catalog.hub_resources
+    : BUILTIN_HUB_RESOURCES;
   const workflows = Array.isArray(state.catalog?.workflows) ? state.catalog.workflows : BUILTIN_HUB_WORKFLOWS;
 
   const allCombined = [...models, ...resources];
@@ -3227,6 +3409,29 @@ function renderModelsHub() {
   }
 }
 
+function setModelDownloadButtonsState(modelId, downloading, label) {
+  if (!dom.modelsModal) return;
+  dom.modelsModal.querySelectorAll(".btn-download-model").forEach((btn) => {
+    if (btn.getAttribute("data-model") !== modelId) return;
+    if (downloading) {
+      btn.setAttribute("data-downloading", "true");
+    } else {
+      btn.removeAttribute("data-downloading");
+    }
+    btn.textContent = label;
+  });
+}
+
+function stopModelDownloadPolling(modelId) {
+  const existing = state.activeDownloads?.[modelId];
+  if (existing?.timerId) {
+    clearInterval(existing.timerId);
+  }
+  if (state.activeDownloads && modelId in state.activeDownloads) {
+    delete state.activeDownloads[modelId];
+  }
+}
+
 function initModelsModalDelegation() {
   if (!dom.modelsModal) return;
 
@@ -3252,6 +3457,108 @@ function initModelsModalDelegation() {
         setTimeout(() => {
           copyBtn.textContent = originalLabel;
         }, 2000);
+      }
+      return;
+    }
+
+    const downloadBtn = e.target.closest(".btn-download-model");
+    if (downloadBtn) {
+      const modelId = downloadBtn.getAttribute("data-model");
+      if (!modelId) return;
+
+      const activeEntry = state.activeDownloads?.[modelId];
+      const isDownloading =
+        downloadBtn.getAttribute("data-downloading") === "true" ||
+        activeEntry?.state === "queued" ||
+        activeEntry?.state === "downloading";
+
+      if (isDownloading) {
+        stopModelDownloadPolling(modelId);
+        setModelDownloadButtonsState(modelId, false, "Descargar");
+        try {
+          await fetch(`${API_BASE}/models/download/cancel`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model_id: modelId })
+          });
+          showToast(`Descarga cancelada: ${modelId}`, "info");
+        } catch (err) {
+          showToast(`No se pudo cancelar la descarga: ${err?.message || err}`, "error");
+        }
+        return;
+      }
+
+      state.activeDownloads[modelId] = { state: "queued", progress_pct: 0, timerId: null };
+      setModelDownloadButtonsState(modelId, true, "Cancelar (0%)");
+
+      try {
+        const startResp = await fetch(`${API_BASE}/models/download`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model_id: modelId, provider: "auto" })
+        });
+        if (!startResp.ok) {
+          const errBody = await startResp.json().catch(() => ({}));
+          throw new Error(errBody.detail || errBody.error || `Error HTTP ${startResp.status}`);
+        }
+
+        let pollInFlight = false;
+        const timerId = setInterval(async () => {
+          if (pollInFlight || !state.activeDownloads[modelId]) return;
+          pollInFlight = true;
+          try {
+            const stResp = await fetch(
+              `${API_BASE}/models/download/status?model_id=${encodeURIComponent(modelId)}`,
+              { signal: withTimeoutSignal(4000) }
+            );
+            if (!stResp.ok) return;
+            const stPayload = await stResp.json();
+            const dl = stPayload.download || stPayload;
+            if (!dl || !dl.state) return;
+
+            if (dl.state === "queued" || dl.state === "downloading") {
+              if (state.activeDownloads[modelId]) {
+                state.activeDownloads[modelId].state = dl.state;
+                state.activeDownloads[modelId].progress_pct = dl.progress_pct || 0;
+              }
+              const pct = Math.max(0, Math.min(100, Math.round(Number(dl.progress_pct || 0))));
+              setModelDownloadButtonsState(modelId, true, `Cancelar (${pct}%)`);
+            } else if (dl.state === "completed") {
+              stopModelDownloadPolling(modelId);
+              showToast(`Modelo "${modelId}" descargado y listo.`, "success");
+              await Promise.all([
+                checkLocalEngineHealth(true, true),
+                fetchModelsCatalog()
+              ]);
+              state.params.model = modelId;
+              ensureModelOptionExists(modelId);
+              if (dom.modelSelect) dom.modelSelect.value = state.params.model;
+              saveStateToStorage();
+              renderModelsHub();
+            } else if (dl.state === "failed") {
+              stopModelDownloadPolling(modelId);
+              setModelDownloadButtonsState(modelId, false, "Descargar");
+              showToast(dl.error || `Error al descargar "${modelId}".`, "error");
+            } else if (dl.state === "cancelled") {
+              stopModelDownloadPolling(modelId);
+              setModelDownloadButtonsState(modelId, false, "Descargar");
+            }
+          } catch (_) {
+            // Reintenta en el siguiente intervalo de 800 ms
+          } finally {
+            pollInFlight = false;
+          }
+        }, 800);
+
+        if (state.activeDownloads[modelId]) {
+          state.activeDownloads[modelId].timerId = timerId;
+        } else {
+          clearInterval(timerId);
+        }
+      } catch (err) {
+        stopModelDownloadPolling(modelId);
+        setModelDownloadButtonsState(modelId, false, "Descargar");
+        showToast(err?.message || `No se pudo iniciar la descarga de "${modelId}".`, "error");
       }
       return;
     }
@@ -4366,7 +4673,8 @@ async function handleViewerImageSelected(e) {
         body: formData
       });
       if (!fallbackResp.ok) {
-        throw new Error("No se pudo subir la imagen seleccionada.");
+        const errBody = await fallbackResp.json().catch(() => ({}));
+        throw new Error(errBody.detail || errBody.error || "No se pudo subir la imagen seleccionada.");
       }
       const fallbackData = await fallbackResp.json();
       savedPath = fallbackData.stored_path || "";

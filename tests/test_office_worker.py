@@ -278,7 +278,7 @@ def test_office_worker_inspect_and_save_snapshot_roundtrip(tmp_path, monkeypatch
     assert len(slides) == 2
     assert [s["id"] for s in slides] == ["slide_0", "slide_1"]
     assert slides[0]["title"] == "Deck Kofu"
-    assert "Edición Desktop" in slides[0]["body"]
+    assert slides[0]["subtitle"] == "Edición Desktop"
     assert slides[1]["title"] == "Arquitectura"
     assert "Rust Core" in slides[1]["body"]
     assert slides[1]["notes"] == "Mencionar modo daemon"
@@ -628,84 +628,373 @@ def test_inspect_and_save_snapshot_preserves_template_styles_and_masters(tmp_pat
     assert re_ins_ppt["snapshot"]["slides"][2]["title"] == "Cierre"
 
 
-def test_fastapi_excel_inspect_save_patch_and_asset_endpoints(tmp_path, monkeypatch):
-    import base64
-    from fastapi.testclient import TestClient
-    import api
-    import paths
-    import routes
+# ---------------------------------------------------------------------------
+# 5. R6 Security, Coercion, Markdown, PPTX Layout & Round-Trip Hardening
+# ---------------------------------------------------------------------------
 
-    fake_out = tmp_path / "output"
-    fake_cache = tmp_path / "cache"
-    fake_arch = tmp_path / "archivos"
-    fake_out.mkdir()
-    fake_cache.mkdir()
-    fake_arch.mkdir()
-    monkeypatch.setattr(paths, "OUTPUT_DIR", fake_out)
-    monkeypatch.setattr(paths, "CACHE_DIR", fake_cache)
-    monkeypatch.setattr(paths, "ARCHIVOS_DIR", fake_arch)
-    monkeypatch.setattr(routes, "OUTPUT_DIR", fake_out)
-    monkeypatch.setattr(routes, "CACHE_DIR", fake_cache)
-    monkeypatch.setattr(routes, "ARCHIVOS_DIR", fake_arch)
 
-    client = TestClient(api.app)
+def test_zip_bomb_and_traversal_rejected_for_dotx_potx_and_docx_pptx(tmp_path):
+    import zipfile
+    from office_agent import MAX_TEMPLATE_DECOMPRESSED_BYTES, OfficeAgent
 
-    # 1. Create Excel via /office/excel
-    res_xlsx = client.post(
-        "/office/excel",
-        json={
-            "filename": "finanzas_test.xlsx",
-            "title": "Finanzas",
-            "sheets": [
-                {
-                    "id": "sheet_0",
-                    "name": "Ingresos",
-                    "headers": ["Concepto", "Monto"],
-                    "rows": [["Licencias", 1200], ["Total", "=SUM(B2:B2)"]],
-                }
-            ],
-        },
+    agent = OfficeAgent()
+
+    # 1. .dotx with > 1000 entries rejected cleanly (returns None, no fall-through)
+    bomb_dotx = tmp_path / "many_entries.dotx"
+    with zipfile.ZipFile(bomb_dotx, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i in range(1005):
+            zf.writestr(f"entry_{i}.xml", "<x/>")
+    assert agent._resolve_template_source(str(bomb_dotx), (".dotx", ".docm"), ".docx") is None
+
+    # 2. .docx template with > 50 MB decompressed payload rejected cleanly
+    big_docx = tmp_path / "bomb.docx"
+    with zipfile.ZipFile(big_docx, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", b"A" * (MAX_TEMPLATE_DECOMPRESSED_BYTES + 1024))
+    assert agent._resolve_template_source(str(big_docx), (".dotx", ".docm"), ".docx") is None
+
+    # 3. .pptx template with unsafe zip path traversal rejected cleanly
+    bad_pptx = tmp_path / "traversal.pptx"
+    with zipfile.ZipFile(bad_pptx, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("../evil.xml", "<evil/>")
+    assert agent._resolve_template_source(str(bad_pptx), (".potx", ".potm", ".pptm"), ".pptx") is None
+
+    # 4. Calling create_word_document with rejected bomb .dotx safely falls back to default doc
+    out_docx = tmp_path / "safe_fallback.docx"
+    res = agent.create_word_document(
+        str(out_docx),
+        [{"type": "paragraph", "text": "Contenido seguro"}],
+        template_path=str(bomb_dotx),
+        save_backup=False,
     )
-    assert res_xlsx.status_code == 200
-    data_xlsx = res_xlsx.json()
-    assert data_xlsx["ok"] is True
-    assert data_xlsx["filename"] == "finanzas_test.xlsx"
-    assert (fake_out / "finanzas_test.xlsx").is_file()
+    assert Path(res["file_path"]).exists()
 
-    # 2. Inspect Excel
-    res_inspect = client.post("/office/inspect", json={"path": "finanzas_test.xlsx"})
-    assert res_inspect.status_code == 200
-    snap = res_inspect.json()
-    assert snap["format"] == "xlsx"
-    assert snap["sheets"][0]["name"] == "Ingresos"
 
-    # 3. Patch only sheet_0 via /office/patch
-    res_patch = client.post(
-        "/office/patch",
-        json={
-            "path": "finanzas_test.xlsx",
-            "target_id": "sheet_0",
-            "patch": {"name": "Ingresos Q4"},
-        },
+def test_orphaned_media_purged_on_clear_docx_body_and_articulo_clean(tmp_path):
+    import zipfile
+    from docx import Document
+    from office_agent import OfficeAgent
+
+    agent = OfficeAgent()
+    img_path = _make_image(tmp_path / "secret.png", "PNG")
+
+    # Create a docx containing a body image
+    src_docx = tmp_path / "with_secret.docx"
+    agent.create_word_document(
+        str(src_docx),
+        [{"type": "image", "image_path": str(img_path), "caption": "Confidencial"}],
+        save_backup=False,
     )
-    assert res_patch.status_code == 200
-    assert res_patch.json()["snapshot"]["sheets"][0]["name"] == "Ingresos Q4"
+    with zipfile.ZipFile(src_docx) as z:
+        assert any("media/" in n for n in z.namelist())
 
-    # 4. Upload & fetch preview asset + reject traversal
-    png_bytes = _make_image(tmp_path / "logo_src.png", size=(20, 20)).read_bytes()
-    png_b64 = base64.b64encode(png_bytes).decode("ascii")
-    res_up = client.post(
-        "/office/upload-asset",
-        json={"filename": "logo.png", "data_base64": png_b64},
+    # Use src_docx as template for a new document without images -> old media must be purged
+    dst_docx = tmp_path / "cleaned.docx"
+    agent.create_word_document(
+        str(dst_docx),
+        [{"type": "paragraph", "text": "Documento nuevo sin imágenes."}],
+        template_path=str(src_docx),
+        save_backup=False,
     )
-    assert res_up.status_code == 200
-    up_json = res_up.json()
-    assert up_json["ok"] is True
-    res_get = client.get(up_json["preview_url"])
-    assert res_get.status_code == 200
-    assert len(res_get.content) > 0
+    with zipfile.ZipFile(dst_docx) as z:
+        assert not [n for n in z.namelist() if "media/" in n]
 
-    assert client.post("/office/excel", json={"output_path": "/etc/evil.xlsx", "sheets": [{"name": "X"}]}).status_code == 400
-    assert client.post("/office/inspect", json={"path": "../../etc/passwd"}).status_code == 403
-    assert client.get("/office/preview-asset/..%2f..%2fetc%2fpasswd").status_code in (400, 404)
+    # Header image in Proyecto_Cobaem.dotx must NOT be purged
+    cobaem_tpl = PROJECT_ROOT / "templates" / "word" / "Proyecto_Cobaem.dotx"
+    if cobaem_tpl.exists():
+        out_cobaem = tmp_path / "cobaem_out.docx"
+        agent.create_word_document(
+            str(out_cobaem),
+            [{"type": "paragraph", "text": "Conserva logo en encabezado."}],
+            template_path=str(cobaem_tpl),
+            save_backup=False,
+        )
+        with zipfile.ZipFile(out_cobaem) as z:
+            assert any("media/" in n for n in z.namelist())
+
+    # Articulo de Opinion.dotx must have 0 media files & 0 rId7/rId8 rels
+    articulo_tpl = PROJECT_ROOT / "templates" / "word" / "Articulo de Opinion.dotx"
+    if articulo_tpl.exists():
+        with zipfile.ZipFile(articulo_tpl) as z:
+            assert not [n for n in z.namelist() if "media/" in n]
+            rels = z.read("word/_rels/document.xml.rels").decode("utf-8")
+            assert "rId7" not in rels and "rId8" not in rels
+        out_art = tmp_path / "articulo_out.docx"
+        agent.create_word_document(
+            str(out_art),
+            [{"type": "document_title", "text": "Opinión"}],
+            template_path=str(articulo_tpl),
+            save_backup=False,
+        )
+        assert Document(str(out_art)).paragraphs[0].text == "Opinión"
+
+
+def test_word_defensive_llm_coercion_and_markdown_edge_cases(tmp_path):
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from office_agent import OfficeAgent
+
+    agent = OfficeAgent()
+    img_path = _make_image(tmp_path / "fig.png", "PNG")
+    minimal_tpl = tmp_path / "no_table_grid.docx"
+    d = Document()
+    for st in list(d.styles):
+        if st.name.lower() == "table grid":
+            st.delete()
+    d.save(str(minimal_tpl))
+
+    out_docx = tmp_path / "coercion_md.docx"
+    blocks = [
+        None,
+        123,
+        "Bloque string envuelto",
+        {"type": "heading", "level": "2.0", "text": "Nivel \x002\x07 limpio"},
+        {"type": "paragraph", "alignment": "center", "text": "#tag no es título\n3 * 4 * 5 = 60\n**bold con `code` dentro**"},
+        {"type": "paragraph", "text": "| Col |\n| --- |\n| a \\| b |"},
+        {"type": "bullets", "text": "- Ítem A\n+ Ítem B"},
+        {"type": "table", "rows": [("H1", "H2"), {"a": "V1", "b": None}, "Solo"]},
+        {"type": "unknown_block", "text": "Respaldo de bloque desconocido"},
+        {"type": "image", "image_path": str(img_path), "width": float("nan"), "caption": "Cap\x1f"},
+    ]
+    agent.create_word_document(
+        str(out_docx),
+        blocks,
+        template_path=str(minimal_tpl),
+        save_backup=False,
+    )
+    doc = Document(str(out_docx))
+    texts = [p.text for p in doc.paragraphs if p.text.strip()]
+    assert "Bloque string envuelto" in texts
+    assert "Nivel 2 limpio" in texts
+    assert "#tag no es título" in texts
+    assert "3 * 4 * 5 = 60" in texts
+    assert "Respaldo de bloque desconocido" in texts
+    assert "Cap" in texts
+
+    # Verify bold+code run inside **bold con `code` dentro**
+    bold_code_p = next(p for p in doc.paragraphs if "bold con code dentro" in p.text)
+    code_runs = [r for r in bold_code_p.runs if r.text == "code"]
+    assert code_runs and code_runs[0].bold is True and code_runs[0].font.name == "Consolas"
+
+    # Verify 3 * 4 * 5 has no italic runs
+    math_p = next(p for p in doc.paragraphs if "3 * 4 * 5" in p.text)
+    assert not any(r.italic for r in math_p.runs)
+
+    # Verify center alignment mapped from string
+    tag_p = next(p for p in doc.paragraphs if "#tag no es título" in p.text)
+    assert tag_p.alignment == WD_ALIGN_PARAGRAPH.CENTER
+
+    # Verify 1-col MD table + escaped \| AND normalized table with fallback XML borders
+    assert len(doc.tables) == 2
+    assert doc.tables[0].rows[1].cells[0].text == "a | b"
+    assert doc.tables[1].rows[1].cells[1].text == ""
+    assert "w:tblBorders" in doc.tables[1]._tbl.tblPr.xml
+
+
+def test_pptx_positions_madison_sidebar_clamping_split_and_markdown(tmp_path):
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from office_agent import OfficeAgent
+    import office_worker
+
+    agent = OfficeAgent()
+    img_path = _make_image(tmp_path / "img.png", "PNG", size=(400, 300))
+
+    # 1. image_position left / center (with & without body) / right + layout clamp + single-line split + markdown
+    long_line = "Palabra " * 140  # > 650 chars single line without newlines
+    slides = [
+        None,
+        {"layout": -5, "title": "Portada\x00", "subtitle": "Sub"},
+        {"layout": 999, "title": "Left", "body": "+ Nivel 0\n  + Nivel 1\n**bold `fn()`** y 3 * 4 * 5", "image_path": str(img_path), "image_position": "left"},
+        {"layout": 1, "title": "CenterBody", "body": "Texto arriba", "image_path": str(img_path), "image_position": "center"},
+        {"layout": 1, "title": "CenterSolo", "body": "", "image_path": str(img_path), "image_position": "center"},
+        {"layout": 1, "title": "LongPara", "body": long_line},
+    ]
+    out_pptx = tmp_path / "positions.pptx"
+    agent.create_powerpoint(str(out_pptx), slides, theme="modern", save_backup=False)
+    prs = Presentation(str(out_pptx))
+    # 5 valid input slides, last slide split into >= 2 slides
+    assert len(prs.slides) >= 6
+
+    # Check Left image + body on right (no overlap)
+    s_left = prs.slides[1]
+    pic_left = next(sh for sh in s_left.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE)
+    assert (pic_left.left + pic_left.width / 2) / prs.slide_width <= 0.40
+    body_left_sh = next(sh for sh in s_left.shapes if sh.has_text_frame and "Nivel 0" in sh.text)
+    assert pic_left.left + pic_left.width <= body_left_sh.left
+    paras = body_left_sh.text_frame.paragraphs
+    assert paras[1].level == 1
+    assert any(r.font.name == "Consolas" and r.font.bold for r in paras[2].runs)
+
+    # Check Center with body (image horizontally centered, no vertical overlap)
+    s_cb = prs.slides[2]
+    pic_cb = next(sh for sh in s_cb.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE)
+    body_cb = next(sh for sh in s_cb.shapes if sh.has_text_frame and "Texto arriba" in sh.text)
+    assert 0.40 <= (pic_cb.left + pic_cb.width / 2) / prs.slide_width <= 0.60
+    assert body_cb.top + body_cb.height <= pic_cb.top
+
+    # Check _inspect_pptx preserves theme="modern", positions, subtitle
+    snap = office_worker.inspect_office_file(str(out_pptx))
+    assert snap["theme"] == "modern"
+    assert snap["slides"][0]["subtitle"] == "Sub"
+    assert snap["slides"][1]["image_position"] == "left"
+    assert snap["slides"][2]["image_position"] == "center"
+    assert snap["slides"][3]["image_position"] == "center"
+
+    # 2. Madison Azul.potx preserves sidebar margin (0.15*sw <= orig_left <= 0.30*sw)
+    madison_tpl = PROJECT_ROOT / "templates" / "powerpoint" / "Madison Azul.potx"
+    if madison_tpl.exists():
+        out_madison = tmp_path / "madison_sidebar.pptx"
+        agent.create_powerpoint(
+            str(out_madison),
+            [{"layout": 1, "title": "Madison", "body": "- Punto A\n- Punto B", "image_path": str(img_path), "image_position": "right"}],
+            template_path=str(madison_tpl),
+            save_backup=False,
+        )
+        m_prs = Presentation(str(out_madison))
+        ms = m_prs.slides[0]
+        m_pic = next(sh for sh in ms.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE)
+        m_body = next(sh for sh in ms.shapes if sh.has_text_frame and "Punto A" in sh.text)
+        assert m_body.left >= int(m_prs.slide_width * 0.15)
+        assert m_body.left + m_body.width <= m_pic.left
+
+
+def test_docx_pptx_extended_inspect_roundtrip_and_lru_cache(tmp_path, monkeypatch):
+    from pptx import Presentation
+    from pptx.util import Inches
+    import office_worker
+    from office_agent import MAX_TEMPLATE_CACHE_BYTES, OfficeAgent
+
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr(office_worker, "CACHE_DIR", cache_dir)
+    img_path = _make_image(tmp_path / "rt.png", "PNG", size=(200, 150))
+
+    # 1. DOCX round-trip with document_title, document_subtitle, numbered_list, quote, code, inline MD, image width
+    docx_path = tmp_path / "extended.docx"
+    blocks = [
+        {"kind": "document_title", "text": "Título Principal"},
+        {"kind": "document_subtitle", "text": "Subtítulo Ejecutivo"},
+        {"kind": "paragraph", "text": "Texto **negrita**, *cursiva* y `inline`."},
+        {"kind": "numbered_list", "items": ["Paso uno", "Paso dos"]},
+        {"kind": "quote", "text": "Cita memorable."},
+        {"kind": "code", "text": "def kofu():\n    return 42"},
+        {"kind": "image", "image_path": str(img_path), "width": 3.5, "caption": "Figura Ancho"},
+    ]
+    res = office_worker.process_request({"format": "docx", "output_path": str(docx_path), "payload": {"blocks": blocks}})
+    assert res["ok"] is True
+
+    snap = office_worker.inspect_office_file(str(docx_path))
+    kinds = [b["kind"] for b in snap["blocks"]]
+    assert kinds == ["document_title", "document_subtitle", "paragraph", "numbered_list", "quote", "code", "image"]
+    assert "**negrita**" in snap["blocks"][2]["text"]
+    assert "*cursiva*" in snap["blocks"][2]["text"]
+    assert "`inline`" in snap["blocks"][2]["text"]
+    assert snap["blocks"][3]["items"] == ["Paso uno", "Paso dos"]
+    assert "Cita memorable." in snap["blocks"][4]["text"]
+    assert "return 42" in snap["blocks"][5]["text"]
+    assert abs(snap["blocks"][6]["width"] - 3.5) <= 0.1
+
+    # 2. PPTX inspect recursively extracts Table and GroupShape text + auto_split=False in save_snapshot
+    prs = Presentation()
+    s0 = prs.slides.add_slide(prs.slide_layouts[1])
+    s0.shapes.title.text = "Slide Grupos y Tablas"
+    tbl = s0.shapes.add_table(2, 2, Inches(0.5), Inches(1.5), Inches(5.0), Inches(1.2)).table
+    tbl.cell(0, 0).text = "Col1"
+    tbl.cell(0, 1).text = "Col2"
+    tbl.cell(1, 0).text = "Val1"
+    tbl.cell(1, 1).text = "Val2"
+    grp = s0.shapes.add_group_shape()
+    tb = grp.shapes.add_textbox(Inches(0.5), Inches(3.2), Inches(4.0), Inches(0.8))
+    tb.text_frame.text = "Texto dentro de grupo"
+    grp_pptx = tmp_path / "group_tbl.pptx"
+    prs.save(str(grp_pptx))
+
+    snap_grp = office_worker.inspect_office_file(str(grp_pptx))
+    body_0 = snap_grp["slides"][0]["body"]
+    assert "Col1 | Col2" in body_0
+    assert "Texto dentro de grupo" in body_0
+
+    # save_snapshot with very long single-line body must NOT split slides (auto_split=False)
+    snap_grp["slides"][0]["body"] = "Palabra " * 140
+    out_nosplit = tmp_path / "nosplit.pptx"
+    save_res = office_worker.process_request({"action": "save_snapshot", "output_path": str(out_nosplit), "snapshot": snap_grp})
+    assert save_res["ok"] is True
+    assert len(Presentation(str(out_nosplit)).slides) == 1
+
+    # 3. _extract_preview_asset content hash naming & LRU pruning to 100 files
+    for idx in range(110):
+        blob = _make_image(tmp_path / f"lru_{idx}.png", "PNG", size=(10, 10), color=(idx, 50, 100)).read_bytes()
+        office_worker._extract_preview_asset(blob, "image/png", ".png")
+    preview_files = list((cache_dir / "preview_assets").iterdir())
+    assert len(preview_files) == 100
+
+    # 4. Template cache byte cap (24 MB)
+    agent = OfficeAgent()
+    assert MAX_TEMPLATE_CACHE_BYTES == 24 * 1024 * 1024
+    for i in range(4):
+        agent._template_cache[(f"k{i}", 1)] = b"x" * (10 * 1024 * 1024)
+        agent._template_cache_bytes += 10 * 1024 * 1024
+        agent._evict_template_cache_locked()
+    assert agent._template_cache_bytes <= MAX_TEMPLATE_CACHE_BYTES
+
+
+def test_r5_all_catalog_packages_and_templates_valid(tmp_path):
+    import json
+    import struct
+    import zipfile
+    import zlib
+    from docx import Document
+    from pptx import Presentation
+    from office_agent import OfficeAgent
+
+    catalog_path = PROJECT_ROOT / "templates" / "packages" / "templates_catalog.kbin"
+    raw_kbin = catalog_path.read_bytes()
+    assert len(raw_kbin) >= 14
+    assert raw_kbin[:4] == b"KBIN"
+    assert raw_kbin[4] == 1
+    assert raw_kbin[5] == 2
+    uncompressed_len, expected_crc = struct.unpack("<II", raw_kbin[6:14])
+    payload = zlib.decompress(raw_kbin[14:])
+    assert len(payload) == uncompressed_len
+    assert (zlib.crc32(payload) & 0xFFFFFFFF) == expected_crc
+    catalog = json.loads(payload.decode("utf-8"))
+    assert len(catalog) == 11
+    agent = OfficeAgent()
+
+    total = 0
+    for pkg in catalog:
+        zpath = PROJECT_ROOT / "templates" / "packages" / pkg["filename"]
+        assert zpath.is_file()
+        assert round(zpath.stat().st_size / 1024.0, 1) == pkg["size_kb"]
+        with zipfile.ZipFile(zpath) as zf:
+            for item in pkg["items"]:
+                total += 1
+                entry = item["zip_entry"]
+                assert entry in zf.namelist()
+                raw = zf.read(entry)
+                assert round(len(raw) / 1024.0, 1) == item["size_kb"]
+                if total % 11 == 1:  # Spot-check generation on one template from each package
+                    tpl_file = tmp_path / Path(entry).name
+                    tpl_file.write_bytes(raw)
+                    if item["type"] == "word":
+                        out = tmp_path / f"{tpl_file.stem}.docx"
+                        agent.create_word_document(
+                            str(out),
+                            [{"type": "document_title", "text": "T"}, {"type": "table", "rows": [["A"], ["B"]]}],
+                            template_path=str(tpl_file),
+                            save_backup=False,
+                        )
+                        doc = Document(str(out))
+                        assert any(s.name.lower() == "table grid" for s in doc.styles)
+                    else:
+                        out = tmp_path / f"{tpl_file.stem}.pptx"
+                        agent.create_powerpoint(
+                            str(out),
+                            [{"layout": 0, "title": "Cover", "subtitle": "Sub"}, {"layout": 1, "title": "Body", "body": "- 1"}],
+                            template_path=str(tpl_file),
+                            save_backup=False,
+                        )
+                        prs = Presentation(str(out))
+                        assert any(sh.name.startswith("KofuMaster_") for sh in prs.slide_masters[0].shapes)
+    assert total == 66
+
 

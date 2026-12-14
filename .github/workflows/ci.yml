@@ -21,15 +21,27 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install dependencies
+      - name: Install Linux Tauri & Python test dependencies
         run: |
+          sudo apt-get update && sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libssl-dev
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest httpx
+          pip install -r requirements.txt pytest
 
       - name: Build and test Rust kofu-core & kofu-launcher
         run: |
           cargo test --manifest-path rust/kofu-core/Cargo.toml
           cargo build --release --manifest-path rust/kofu-core/Cargo.toml
 
-      - name: Run tests
-        run: pytest -q
+      - name: Build and test Native Tauri v2 shell & HTTP bridge
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Verify minimal Python Office worker & frontend contracts
+        run: |
+          python -m py_compile backend/src/office_worker.py backend/src/office_agent.py backend/src/paths.py
+          pytest -q

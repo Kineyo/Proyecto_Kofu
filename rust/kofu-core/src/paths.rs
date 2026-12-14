@@ -31,18 +31,42 @@ impl KofuPaths {
 
     /// Constructs [`KofuPaths`] from explicit `base_dir` and `exec_dir` (useful for tests).
     pub fn from_dirs(base_dir: PathBuf, exec_dir: PathBuf) -> Self {
-        let data_dir = resolve_data_dir(&exec_dir);
+        let data_dir = if is_cargo_target_dir(&exec_dir)
+            && base_dir != exec_dir
+            && is_dir_writable(&base_dir)
+        {
+            base_dir.clone()
+        } else {
+            resolve_data_dir(&exec_dir)
+        };
         let templates_dir = base_dir.join("templates");
         let packages_dir = templates_dir.join("packages");
         let web_dir = base_dir.join("web");
         let output_dir = data_dir.join("output");
         let archivos_dir = data_dir.join("archivos");
         let cache_dir = data_dir.join(".kofu_cache");
-        let bin_dir = exec_dir.join("bin");
+
+        #[cfg(target_os = "windows")]
+        let llama_bin_name = "llama-server.exe";
+        #[cfg(not(target_os = "windows"))]
+        let llama_bin_name = "llama-server";
+
+        let exec_bin = exec_dir.join("bin");
+        let base_bin = base_dir.join("bin");
+        let bin_dir = if exec_bin.join(llama_bin_name).is_file() {
+            exec_bin
+        } else if base_bin.join(llama_bin_name).is_file() {
+            base_bin
+        } else {
+            exec_bin
+        };
 
         let exec_models = exec_dir.join("models");
+        let base_models = base_dir.join("models");
         let models_dir = if has_gguf_model(&exec_models) {
             exec_models
+        } else if has_gguf_model(&base_models) {
+            base_models
         } else {
             data_dir.join("models")
         };
@@ -62,11 +86,12 @@ impl KofuPaths {
         }
     }
 
-    /// Creates writable runtime directories (`output`, `archivos`, `.kofu_cache`).
+    /// Creates writable runtime directories (`output`, `archivos`, `.kofu_cache`, `models`).
     pub fn ensure_dirs(&self) -> io::Result<()> {
         fs::create_dir_all(&self.output_dir)?;
         fs::create_dir_all(&self.archivos_dir)?;
         fs::create_dir_all(&self.cache_dir)?;
+        fs::create_dir_all(&self.models_dir)?;
         Ok(())
     }
 }
@@ -104,6 +129,17 @@ fn detect_base_dir(exec_dir: &Path) -> PathBuf {
 
 fn is_kofu_root(dir: &Path) -> bool {
     dir.join("web").is_dir() || dir.join("templates").is_dir()
+}
+
+fn is_cargo_target_dir(dir: &Path) -> bool {
+    let comps: Vec<_> = dir.components().collect();
+    comps.windows(2).any(|w| {
+        w[0].as_os_str() == "target"
+            && (w[1].as_os_str() == "debug" || w[1].as_os_str() == "release")
+    }) || comps.windows(3).any(|w| {
+        w[0].as_os_str() == "target"
+            && (w[2].as_os_str() == "debug" || w[2].as_os_str() == "release")
+    })
 }
 
 fn has_gguf_model(dir: &Path) -> bool {

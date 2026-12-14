@@ -13,31 +13,31 @@ fn resolve_exe_dir() -> PathBuf {
     env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-fn build_target_command(exe_dir: &Path) -> Command {
+fn find_target_binary(exe_dir: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
-    let (bundled_name, venv_rel, fallback_py) = ("kofu.exe", Path::new("env/Scripts/python.exe"), "python");
+    let candidates = [
+        exe_dir.join("kofu.exe"),
+        exe_dir.join("kofu-tauri.exe"),
+        exe_dir.join("dist").join("kofu").join("kofu.exe"),
+        exe_dir
+            .join("src-tauri")
+            .join("target")
+            .join("release")
+            .join("kofu-tauri.exe"),
+    ];
     #[cfg(not(target_os = "windows"))]
-    let (bundled_name, venv_rel, fallback_py) = ("kofu", Path::new("env/bin/python"), "python3");
+    let candidates = [
+        exe_dir.join("kofu"),
+        exe_dir.join("kofu-tauri"),
+        exe_dir.join("dist").join("kofu").join("kofu"),
+        exe_dir
+            .join("src-tauri")
+            .join("target")
+            .join("release")
+            .join("kofu-tauri"),
+    ];
 
-    let bundled = exe_dir.join(bundled_name);
-    if bundled.is_file() {
-        return Command::new(bundled);
-    }
-
-    let dist_bin = exe_dir.join("dist").join("kofu").join(bundled_name);
-    if dist_bin.is_file() {
-        return Command::new(dist_bin);
-    }
-
-    let main_py = exe_dir.join("main.py");
-    let venv_py = exe_dir.join(venv_rel);
-    let mut cmd = if venv_py.is_file() {
-        Command::new(venv_py)
-    } else {
-        Command::new(fallback_py)
-    };
-    cmd.arg(main_py);
-    cmd
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn main() -> ExitCode {
@@ -45,7 +45,15 @@ fn main() -> ExitCode {
     let _ = env::set_current_dir(&exe_dir);
     prepend_library_paths(&exe_dir);
 
-    let mut cmd = build_target_command(&exe_dir);
+    let Some(target) = find_target_binary(&exe_dir) else {
+        eprintln!(
+            "Error ejecutando Kofu: no se encontró el binario nativo (kofu / kofu-tauri) en {}",
+            exe_dir.display()
+        );
+        return ExitCode::FAILURE;
+    };
+
+    let mut cmd = Command::new(target);
     cmd.args(env::args_os().skip(1));
 
     match cmd.status() {
@@ -62,5 +70,59 @@ fn main() -> ExitCode {
             eprintln!("Error ejecutando Kofu: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_target_binary;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_find_target_binary_priority_without_main_py() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "kofu_launcher_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // Only main.py present -> must NOT fall back to main.py.
+        fs::write(dir.join("main.py"), b"print(1)").unwrap();
+        assert!(find_target_binary(&dir).is_none());
+
+        #[cfg(target_os = "windows")]
+        let (kofu, tauri) = ("kofu.exe", "kofu-tauri.exe");
+        #[cfg(not(target_os = "windows"))]
+        let (kofu, tauri) = ("kofu", "kofu-tauri");
+
+        let release_tauri = dir
+            .join("src-tauri")
+            .join("target")
+            .join("release")
+            .join(tauri);
+        fs::create_dir_all(release_tauri.parent().unwrap()).unwrap();
+        fs::write(&release_tauri, b"bin").unwrap();
+        assert_eq!(find_target_binary(&dir), Some(release_tauri));
+
+        let dist_kofu = dir.join("dist").join("kofu").join(kofu);
+        fs::create_dir_all(dist_kofu.parent().unwrap()).unwrap();
+        fs::write(&dist_kofu, b"bin").unwrap();
+        assert_eq!(find_target_binary(&dir), Some(dist_kofu));
+
+        let direct_tauri = dir.join(tauri);
+        fs::write(&direct_tauri, b"bin").unwrap();
+        assert_eq!(find_target_binary(&dir), Some(direct_tauri));
+
+        let direct_kofu = dir.join(kofu);
+        fs::write(&direct_kofu, b"bin").unwrap();
+        assert_eq!(find_target_binary(&dir), Some(direct_kofu));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -4,19 +4,19 @@ use std::collections::HashSet;
 use std::env;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use thiserror::Error;
 
+use crate::llama_server::LlamaRuntimeState;
 use crate::text::extract_json;
 
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 pub const DEFAULT_LLAMA_SERVER_URL: &str = "http://127.0.0.1:11435";
 pub const NO_MODEL_ERROR_CODE: u16 = 418;
-pub const NO_MODEL_ERROR_MESSAGE: &str =
-    "Error 418; No se encontró ningún modelo en Ollama. Ejecuta: ollama run qwen2.5:7b";
+pub const NO_MODEL_ERROR_MESSAGE: &str = "Error 418; No se encontró ningún modelo local activo en llama.cpp ni en Ollama. Descarga un modelo GGUF desde Modelos & Hub (o coloca un .gguf en models/), o como alternativa ejecuta: ollama run qwen2.5:7b";
 
 const DEFAULT_MODEL_PRIORITY: &[&str] = &[
     "qwen2.5:7b",
@@ -148,6 +148,7 @@ pub struct GenerateOptions {
     pub repeat_penalty: Option<f64>,
     pub json_schema: Option<Value>,
     pub json_mode: bool,
+    pub disable_thinking: bool,
 }
 
 impl Default for GenerateOptions {
@@ -163,6 +164,7 @@ impl Default for GenerateOptions {
             repeat_penalty: None,
             json_schema: None,
             json_mode: false,
+            disable_thinking: false,
         }
     }
 }
@@ -171,13 +173,15 @@ impl Default for GenerateOptions {
 struct ModelCache {
     models: Vec<String>,
     llama_models: HashSet<String>,
+    active_provider: Option<&'static str>,
     last_check: Option<Instant>,
     last_failed: bool,
 }
 
-/// Thread-safe HTTP client for Ollama and `llama-server`.
+/// Thread-safe HTTP client for `llama-server` (priority 1) and Ollama (fallback).
 pub struct LlmClient {
     config: LlmConfig,
+    llama_state: Option<Arc<LlamaRuntimeState>>,
     cache: Mutex<ModelCache>,
     cache_ttl: Duration,
     neg_cache_ttl: Duration,
@@ -187,6 +191,17 @@ impl LlmClient {
     pub fn new(config: LlmConfig) -> Self {
         Self {
             config,
+            llama_state: None,
+            cache: Mutex::new(ModelCache::default()),
+            cache_ttl: Duration::from_secs(15),
+            neg_cache_ttl: Duration::from_millis(2500),
+        }
+    }
+
+    pub fn with_llama_state(config: LlmConfig, llama_state: Arc<LlamaRuntimeState>) -> Self {
+        Self {
+            config,
+            llama_state: Some(llama_state),
             cache: Mutex::new(ModelCache::default()),
             cache_ttl: Duration::from_secs(15),
             neg_cache_ttl: Duration::from_millis(2500),
@@ -197,11 +212,57 @@ impl LlmClient {
         &self.config
     }
 
+    /// Returns the effective `llama-server` base URL from shared [`LlamaRuntimeState`] or config.
+    pub fn llama_url(&self) -> String {
+        if let Some(ref state) = self.llama_state {
+            let url = state.get_base_url();
+            if !url.trim().is_empty() {
+                return normalize_base_url(&url, &self.config.llama_server_url);
+            }
+        }
+        self.config.llama_server_url.clone()
+    }
+
+    /// Clears the cached model list and active provider so the next call probes live endpoints.
+    pub fn invalidate_cache(&self) {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.models.clear();
+        guard.llama_models.clear();
+        guard.active_provider = None;
+        guard.last_check = None;
+        guard.last_failed = false;
+    }
+
+    /// Returns `"llama-server"`, `"ollama"`, or `None` depending on the active provider.
+    pub fn active_provider(&self) -> Option<&'static str> {
+        let needs_refresh = {
+            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.last_check {
+                None => true,
+                Some(last) => {
+                    let elapsed = last.elapsed();
+                    if !guard.models.is_empty() {
+                        elapsed >= self.cache_ttl
+                    } else if guard.last_failed {
+                        elapsed >= self.neg_cache_ttl
+                    } else {
+                        true
+                    }
+                }
+            }
+        };
+        if needs_refresh {
+            let _ = self.list_models(false);
+        }
+        let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.active_provider
+    }
+
     pub fn is_available(&self) -> bool {
         !self.list_models(false).is_empty()
     }
 
-    /// Lists available models from Ollama, or `llama-server` when `KOFU_LLAMA_SERVER_ACTIVE=1`.
+    /// Lists available models, prioritizing `llama-server` (`/v1/models`) first and falling back to Ollama (`/api/tags`).
     pub fn list_models(&self, force: bool) -> Vec<String> {
         if !force {
             let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -221,6 +282,25 @@ impl LlmClient {
             .timeout_read(self.config.timeout_check)
             .build();
 
+        let effective_llama_url = self.llama_url();
+        if let Ok(resp) = agent
+            .get(&format!("{effective_llama_url}/v1/models"))
+            .call()
+        {
+            if let Ok(json_val) = resp.into_json::<Value>() {
+                let models = parse_llama_models(&json_val);
+                if !models.is_empty() {
+                    let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.llama_models = models.iter().cloned().collect();
+                    guard.active_provider = Some("llama-server");
+                    guard.models = models.clone();
+                    guard.last_check = Some(Instant::now());
+                    guard.last_failed = false;
+                    return models;
+                }
+            }
+        }
+
         if let Ok(resp) = agent
             .get(&format!("{}/api/tags", self.config.ollama_url))
             .call()
@@ -230,6 +310,7 @@ impl LlmClient {
                 if !models.is_empty() {
                     let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                     guard.llama_models.clear();
+                    guard.active_provider = Some("ollama");
                     guard.models = models.clone();
                     guard.last_check = Some(Instant::now());
                     guard.last_failed = false;
@@ -238,27 +319,9 @@ impl LlmClient {
             }
         }
 
-        if env::var("KOFU_LLAMA_SERVER_ACTIVE").as_deref() == Ok("1") {
-            if let Ok(resp) = agent
-                .get(&format!("{}/v1/models", self.config.llama_server_url))
-                .call()
-            {
-                if let Ok(json_val) = resp.into_json::<Value>() {
-                    let models = parse_llama_models(&json_val);
-                    if !models.is_empty() {
-                        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.llama_models = models.iter().cloned().collect();
-                        guard.models = models.clone();
-                        guard.last_check = Some(Instant::now());
-                        guard.last_failed = false;
-                        return models;
-                    }
-                }
-            }
-        }
-
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         guard.llama_models.clear();
+        guard.active_provider = None;
         guard.models.clear();
         guard.last_check = Some(Instant::now());
         guard.last_failed = true;
@@ -300,24 +363,98 @@ impl LlmClient {
         }
     }
 
-    /// Generates a JSON response, extracts balanced JSON, and parses it into [`serde_json::Value`].
+    /// Generates a JSON response, extracts balanced JSON, and parses it into [`serde_json::Value`],
+    /// performing up to 2 repair retries at temperature `0.1` if parsing fails.
     pub fn generate_json(&self, prompt: &str, opts: &GenerateOptions) -> Result<Value, LlmError> {
         let mut json_opts = opts.clone();
         json_opts.json_mode = true;
-        let raw = self.generate(prompt, &json_opts)?;
-        let extracted = extract_json(&raw);
-        serde_json::from_str(&extracted).map_err(|e| LlmError::UnexpectedResponse {
+        let mut raw = self.generate(prompt, &json_opts)?;
+        let mut extracted = extract_json(&raw);
+        let mut last_err = match serde_json::from_str::<Value>(&extracted) {
+            Ok(val) => return Ok(val),
+            Err(e) => e,
+        };
+
+        for _attempt in 0..2 {
+            let mut repair_opts = json_opts.clone();
+            repair_opts.temperature = 0.1;
+            let snippet: String = raw.chars().take(6000).collect();
+            let repair_prompt = format!(
+                "El siguiente texto no es JSON válido (error: {last_err}). \
+                 Devuelve ÚNICAMENTE un objeto o arreglo JSON válido sin markdown ni explicaciones.\n\n\
+                 Salida previa:\n{snippet}"
+            );
+            raw = self.generate(&repair_prompt, &repair_opts)?;
+            extracted = extract_json(&raw);
+            match serde_json::from_str::<Value>(&extracted) {
+                Ok(val) => return Ok(val),
+                Err(e) => last_err = e,
+            }
+        }
+
+        Err(LlmError::UnexpectedResponse {
             provider: "llm",
-            message: format!("invalid JSON output: {e}"),
+            message: format!("invalid JSON output: {last_err}"),
         })
     }
 
-    fn should_use_llama(&self, model: &str) -> bool {
-        if env::var("KOFU_LLAMA_SERVER_ACTIVE").as_deref() != Ok("1") {
-            return false;
+    /// Generates embedding vectors for `texts`, trying `llama-server` (`/v1/embeddings`)
+    /// first and falling back to Ollama (`/api/embed`). Returns `None` if unavailable or unsupported.
+    pub fn embed(&self, texts: &[&str]) -> Option<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Some(Vec::new());
         }
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(1))
+            .timeout_read(Duration::from_secs(8))
+            .build();
+
+        // 1. Try llama-server /v1/embeddings
+        let llama_endpoint = format!("{}/v1/embeddings", self.llama_url());
+        if let Ok(resp) = agent
+            .post(&llama_endpoint)
+            .send_json(json!({ "input": texts }))
+        {
+            if let Ok(val) = resp.into_json::<Value>() {
+                if let Some(vecs) = parse_openai_embeddings(&val, texts.len()) {
+                    return Some(vecs);
+                }
+            }
+        }
+
+        // 2. Fallback to Ollama /api/embed only when a dedicated embedding model is present.
+        let tags_endpoint = format!("{}/api/tags", self.config.ollama_url);
+        let ollama_model = match agent.get(&tags_endpoint).call() {
+            Ok(resp) => {
+                let tags = resp
+                    .into_json::<Value>()
+                    .ok()
+                    .map(|v| parse_ollama_tags(&v))
+                    .unwrap_or_default();
+                pick_ollama_embed_model(&tags)?
+            }
+            Err(ureq::Error::Transport(_)) | Err(ureq::Error::Status(_, _)) => return None,
+        };
+
+        let ollama_endpoint = format!("{}/api/embed", self.config.ollama_url);
+        if let Ok(resp) = agent
+            .post(&ollama_endpoint)
+            .send_json(json!({ "model": ollama_model, "input": texts }))
+        {
+            if let Ok(val) = resp.into_json::<Value>() {
+                if let Some(vecs) = parse_ollama_embeddings(&val, texts.len()) {
+                    return Some(vecs);
+                }
+            }
+        }
+
+        None
+    }
+
+    fn should_use_llama(&self, model: &str) -> bool {
         let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.llama_models.contains(model)
+        guard.active_provider == Some("llama-server") || guard.llama_models.contains(model)
     }
 
     fn generate_ollama<F: FnMut(&str)>(
@@ -363,6 +500,8 @@ impl LlmClient {
             payload["think"] = json!(false);
         } else if opts.json_mode {
             payload["format"] = json!("json");
+            payload["think"] = json!(false);
+        } else if opts.disable_thinking {
             payload["think"] = json!(false);
         }
 
@@ -456,6 +595,7 @@ impl LlmClient {
             "temperature": opts.temperature,
             "max_tokens": opts.num_predict,
             "stream": stream,
+            "cache_prompt": true,
         });
         if let Some(v) = opts.top_p {
             payload["top_p"] = json!(v);
@@ -469,17 +609,25 @@ impl LlmClient {
         if let Some(ref schema) = opts.json_schema {
             payload["response_format"] = json!({
                 "type": "json_schema",
-                "json_schema": { "name": "kofu_response", "schema": schema },
+                "json_schema": {
+                    "name": "kofu_response",
+                    "strict": true,
+                    "schema": schema
+                },
             });
+            payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
         } else if opts.json_mode {
             payload["response_format"] = json!({ "type": "json_object" });
+            payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        } else if opts.disable_thinking {
+            payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
         }
 
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(2))
             .timeout_read(self.config.timeout_generate)
             .build();
-        let endpoint = format!("{}/v1/chat/completions", self.config.llama_server_url);
+        let endpoint = format!("{}/v1/chat/completions", self.llama_url());
 
         let resp = agent
             .post(&endpoint)
@@ -572,6 +720,63 @@ fn map_ureq_error(provider: &'static str, err: ureq::Error) -> LlmError {
             message: t.to_string(),
         },
     }
+}
+
+fn parse_embedding_vec(val: &Value) -> Option<Vec<f32>> {
+    let arr = val.as_array()?;
+    if arr.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let f = item.as_f64()? as f32;
+        if !f.is_finite() {
+            return None;
+        }
+        out.push(f);
+    }
+    Some(out)
+}
+
+fn parse_openai_embeddings(val: &Value, expected_len: usize) -> Option<Vec<Vec<f32>>> {
+    let data = val.get("data")?.as_array()?;
+    if data.len() != expected_len {
+        return None;
+    }
+    let mut indexed: Vec<(usize, Vec<f32>)> = Vec::with_capacity(data.len());
+    for (fallback_idx, item) in data.iter().enumerate() {
+        let idx = item
+            .get("index")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(fallback_idx);
+        let vec = parse_embedding_vec(item.get("embedding")?)?;
+        indexed.push((idx, vec));
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    Some(indexed.into_iter().map(|(_, v)| v).collect())
+}
+
+fn parse_ollama_embeddings(val: &Value, expected_len: usize) -> Option<Vec<Vec<f32>>> {
+    let arr = val.get("embeddings")?.as_array()?;
+    if arr.len() != expected_len {
+        return None;
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(parse_embedding_vec(item)?);
+    }
+    Some(out)
+}
+
+fn pick_ollama_embed_model(tags: &[String]) -> Option<String> {
+    const EMBED_HINTS: &[&str] = &["nomic-embed", "mxbai-embed", "all-minilm", "bge-", "embed"];
+    for hint in EMBED_HINTS {
+        if let Some(found) = tags.iter().find(|t| t.to_lowercase().contains(hint)) {
+            return Some(found.clone());
+        }
+    }
+    None
 }
 
 pub(crate) fn parse_ollama_tags(val: &Value) -> Vec<String> {
@@ -727,5 +932,28 @@ mod tests {
             resolve_model_from_list(&[], &pref, None),
             Err(LlmError::NoModelAvailable)
         ));
+    }
+
+    #[test]
+    fn test_pick_ollama_embed_model_only_matches_dedicated_models() {
+        assert_eq!(
+            pick_ollama_embed_model(&[
+                "hf.co/shebxyd/Kaze-4.7B:Q4_K_M".into(),
+                "qwen3.5:4b".into(),
+            ]),
+            None
+        );
+        assert_eq!(pick_ollama_embed_model(&[]), None);
+        assert_eq!(
+            pick_ollama_embed_model(&[
+                "qwen3.5:4b".into(),
+                "nomic-embed-text:latest".into(),
+            ]),
+            Some("nomic-embed-text:latest".into())
+        );
+        assert_eq!(
+            pick_ollama_embed_model(&["bge-m3:latest".into()]),
+            Some("bge-m3:latest".into())
+        );
     }
 }

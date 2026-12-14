@@ -6,11 +6,14 @@
 //!   guarded by a `Mutex<Option<...>>`, with automatic fallback to one-shot invocation if
 //!   the daemon child exits.
 
+use std::collections::VecDeque;
 use std::env;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -74,11 +77,24 @@ pub struct OfficeResponse {
     pub error: Option<String>,
 }
 
+const DEFAULT_OFFICE_TIMEOUT_SECS: u64 = 45;
+const STDERR_RING_CAPACITY: usize = 4096;
+
+fn office_timeout() -> Duration {
+    let secs = env::var("KOFU_OFFICE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .unwrap_or(DEFAULT_OFFICE_TIMEOUT_SECS);
+    Duration::from_secs(secs)
+}
+
 #[derive(Debug)]
 struct WarmWorker {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdout_rx: mpsc::Receiver<std::io::Result<String>>,
+    stderr_ring: Arc<Mutex<VecDeque<u8>>>,
 }
 
 impl WarmWorker {
@@ -106,10 +122,59 @@ impl WarmWorker {
             source: std::io::Error::new(std::io::ErrorKind::BrokenPipe, "missing child stdout"),
         })?;
 
+        let (stdout_tx, stdout_rx) = mpsc::channel::<std::io::Result<String>>();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = stdout_tx.send(Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "office daemon closed stdout",
+                        )));
+                        break;
+                    }
+                    Ok(_) => {
+                        if stdout_tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = stdout_tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+        });
+
+        let stderr_ring = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAPACITY)));
+        if let Some(mut stderr_pipe) = child.stderr.take() {
+            let ring = Arc::clone(&stderr_ring);
+            thread::spawn(move || {
+                let mut buf = [0u8; 1024];
+                loop {
+                    match stderr_pipe.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut guard = ring.lock().unwrap_or_else(|e| e.into_inner());
+                            for &b in &buf[..n] {
+                                if guard.len() >= STDERR_RING_CAPACITY {
+                                    guard.pop_front();
+                                }
+                                guard.push_back(b);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
         Ok(Self {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            stdout_rx,
+            stderr_ring,
         })
     }
 
@@ -117,20 +182,40 @@ impl WarmWorker {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    fn stderr_tail(&self) -> String {
+        let guard = self.stderr_ring.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes: Vec<u8> = guard.iter().copied().collect();
+        String::from_utf8_lossy(&bytes).trim().to_string()
+    }
+
     fn send_jsonl(&mut self, json_line: &str) -> Result<String, std::io::Error> {
         self.stdin.write_all(json_line.as_bytes())?;
         self.stdin.write_all(b"\n")?;
         self.stdin.flush()?;
 
-        let mut response_line = String::new();
-        let bytes = self.stdout.read_line(&mut response_line)?;
-        if bytes == 0 {
-            return Err(std::io::Error::new(
+        let timeout = office_timeout();
+        match self.stdout_rx.recv_timeout(timeout) {
+            Ok(Ok(line)) => Ok(line),
+            Ok(Err(err)) => Err(err),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                let tail = self.stderr_tail();
+                let msg = if tail.is_empty() {
+                    format!("office daemon timed out after {}s", timeout.as_secs())
+                } else {
+                    format!(
+                        "office daemon timed out after {}s: {tail}",
+                        timeout.as_secs()
+                    )
+                };
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, msg))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "office daemon closed stdout",
-            ));
+            )),
         }
-        Ok(response_line)
     }
 
     fn shutdown(mut self) {
@@ -371,10 +456,17 @@ impl OfficeBridge {
             if let Some(worker) = guard.as_mut() {
                 match worker.send_jsonl(&json_line) {
                     Ok(line) => return Ok(line.trim().to_string()),
-                    Err(_) => {
-                        // Daemon exited or broke pipe; clear and fall back to one-shot.
+                    Err(err) => {
+                        let is_timeout = err.kind() == std::io::ErrorKind::TimedOut;
+                        let err_msg = err.to_string();
                         if let Some(dead) = guard.take() {
                             dead.shutdown();
+                        }
+                        if is_timeout {
+                            return Err(OfficeBridgeError::WorkerFailed {
+                                code: -1,
+                                stderr: err_msg,
+                            });
                         }
                     }
                 }
@@ -497,12 +589,9 @@ fn build_worker_command(
     if daemon {
         cmd.arg("--daemon");
     }
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
-    if daemon {
-        cmd.stderr(Stdio::null());
-    } else {
-        cmd.stderr(Stdio::piped());
-    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     (cmd, bin_path)
 }
 

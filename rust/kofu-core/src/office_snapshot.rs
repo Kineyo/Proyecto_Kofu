@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
+use crate::excel_engine::{is_excel_formula, normalize_formula, parse_a1_ref};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -103,11 +104,20 @@ pub struct DocxSnapshot {
 
 /// Supported Word block kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum DocxBlockKind {
+    #[serde(alias = "documenttitle")]
+    DocumentTitle,
+    #[serde(alias = "documentsubtitle")]
+    DocumentSubtitle,
     Heading,
     Paragraph,
+    #[serde(alias = "bullet_list")]
     Bullets,
+    #[serde(alias = "numberedlist", alias = "ordered_list")]
+    NumberedList,
+    Code,
+    Quote,
     Table,
     Image,
 }
@@ -131,6 +141,8 @@ pub struct DocxBlock {
     pub image_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
 }
 
 /// Snapshot of a PowerPoint (`.pptx`) presentation.
@@ -157,6 +169,8 @@ pub struct PptxSlide {
     pub layout: Option<Value>,
     #[serde(default)]
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
     #[serde(default)]
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,6 +249,53 @@ pub fn apply_target_patch(
                 })?;
             merge_patch_element(sheet, patch_obj)?;
             sheet.id = target_id.to_string();
+
+            if let Some(ref mut formulas) = sheet.formulas {
+                for cell_ref in formulas.keys() {
+                    parse_a1_ref(cell_ref).map_err(|e| {
+                        OfficeSnapshotError::InvalidPatch(format!(
+                            "invalid cell reference '{cell_ref}' in formulas: {e}"
+                        ))
+                    })?;
+                }
+
+                let start_row: u32 = if sheet.headers.is_empty() { 0 } else { 1 };
+                let rows_patched = patch_obj.contains_key("rows");
+                let formulas_patched = patch_obj.contains_key("formulas");
+
+                formulas.retain(|cell_ref, formula_val| {
+                    let Ok((row, col)) = parse_a1_ref(cell_ref) else {
+                        return false;
+                    };
+                    if row < start_row {
+                        return true;
+                    }
+                    let Some(cell) = sheet
+                        .rows
+                        .get((row - start_row) as usize)
+                        .and_then(|r| r.get(col as usize))
+                    else {
+                        return true;
+                    };
+
+                    match cell {
+                        Value::Null => true,
+                        Value::String(s) if s.trim().is_empty() => true,
+                        Value::String(s) if is_excel_formula(s) => {
+                            if rows_patched && !formulas_patched {
+                                *formula_val = normalize_formula(s);
+                            }
+                            true
+                        }
+                        // Static number, bool, or non-formula text overwrites stale formula.
+                        _ => false,
+                    }
+                });
+
+                if formulas.is_empty() {
+                    sheet.formulas = None;
+                }
+            }
         }
     }
 

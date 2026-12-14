@@ -59,6 +59,7 @@ target/
 rust/target/
 rust/target/debug/*
 src-tauri/target/
+src-tauri/gen/
 **/target/debug/
 *.pdb
 *.dSYM/

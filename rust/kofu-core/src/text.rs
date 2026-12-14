@@ -28,15 +28,7 @@ fn starts_with_ignore_ascii_case(haystack: &[u8], pos: usize, needle: &[u8]) -> 
     haystack[pos..pos + needle.len()].eq_ignore_ascii_case(needle)
 }
 
-fn find_ci(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || start + needle.len() > haystack.len() {
-        return None;
-    }
-    (start..=haystack.len() - needle.len())
-        .find(|&i| starts_with_ignore_ascii_case(haystack, i, needle))
-}
-
-/// Strips `<think>...</think>` blocks (case-insensitive, including unclosed trailing `<think>`)
+/// Strips `<think>...</think>` blocks (case-insensitive, supporting nested tags and unclosed trailing `<think>`)
 /// and trims leading/trailing ASCII whitespace.
 pub fn strip_think_tags(input: &str) -> String {
     const OPEN_TAG: &[u8] = b"<think>";
@@ -45,21 +37,22 @@ pub fn strip_think_tags(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
+    let mut depth: usize = 0;
 
     while i < bytes.len() {
         if bytes[i] == b'<' && starts_with_ignore_ascii_case(bytes, i, OPEN_TAG) {
-            match find_ci(bytes, i + OPEN_TAG.len(), CLOSE_TAG) {
-                Some(close_pos) => {
-                    i = close_pos + CLOSE_TAG.len();
-                    continue;
-                }
-                None => {
-                    // Unclosed <think>... tail: discard remainder.
-                    break;
-                }
-            }
+            depth += 1;
+            i += OPEN_TAG.len();
+            continue;
         }
-        out.push(bytes[i]);
+        if depth > 0 && bytes[i] == b'<' && starts_with_ignore_ascii_case(bytes, i, CLOSE_TAG) {
+            depth -= 1;
+            i += CLOSE_TAG.len();
+            continue;
+        }
+        if depth == 0 {
+            out.push(bytes[i]);
+        }
         i += 1;
     }
 
@@ -67,8 +60,8 @@ pub fn strip_think_tags(input: &str) -> String {
     trim_ascii_ws(&s).to_string()
 }
 
-fn find_balanced_json(s: &str, start_from: usize) -> Option<String> {
-    let bytes = s.as_bytes();
+fn find_balanced_json_at(s: &str, start_from: usize, end_limit: usize) -> Option<(usize, usize)> {
+    let bytes = &s.as_bytes()[..end_limit.min(s.len())];
     let mut stack: Vec<u8> = Vec::new();
 
     for i in start_from..bytes.len() {
@@ -104,7 +97,7 @@ fn find_balanced_json(s: &str, start_from: usize) -> Option<String> {
                         break;
                     }
                     if stack.is_empty() {
-                        return Some(s[i..=j].to_string());
+                        return Some((i, j));
                     }
                 }
                 _ => {}
@@ -117,8 +110,24 @@ fn find_balanced_json(s: &str, start_from: usize) -> Option<String> {
     None
 }
 
-/// Strips `<think>` blocks, unwraps optional ```` ```json ... ``` ```` fences, and extracts
-/// the first balanced JSON object `{...}` or array `[...]`, falling back to trimmed text.
+fn find_valid_balanced_json(s: &str, start_from: usize, end_limit: usize) -> Option<String> {
+    let limit = end_limit.min(s.len());
+    let mut cursor = start_from;
+    while cursor < limit {
+        let Some((start, end)) = find_balanced_json_at(s, cursor, limit) else {
+            break;
+        };
+        let candidate = &s[start..=end];
+        if serde_json::from_str::<serde_json::Value>(candidate).is_ok() {
+            return Some(candidate.to_string());
+        }
+        cursor = start + 1;
+    }
+    None
+}
+
+/// Strips `<think>` blocks, prioritizes ```` ```json ... ``` ```` fences, and extracts
+/// the first balanced valid JSON object `{...}` or array `[...]`, falling back to trimmed text.
 pub fn extract_json(input: &str) -> String {
     let stripped = strip_think_tags(input);
     if stripped.is_empty() {
@@ -127,27 +136,67 @@ pub fn extract_json(input: &str) -> String {
 
     let bytes = stripped.as_bytes();
     let starts_with_json = bytes[0] == b'{' || bytes[0] == b'[';
-    if let Some(fence_pos) = stripped.find("```") {
-        if !starts_with_json || fence_pos == 0 {
-            let mut pos = fence_pos + 3;
-            if starts_with_ignore_ascii_case(bytes, pos, b"json")
-                && (pos + 4 == bytes.len() || !bytes[pos + 4].is_ascii_alphanumeric())
-            {
-                pos += 4;
-            }
-            while pos < bytes.len() && is_ascii_ws(bytes[pos]) {
-                pos += 1;
-            }
-            if let Some(extracted) = find_balanced_json(&stripped, pos) {
-                return extracted;
-            }
-            if let Some(rel_close) = stripped[pos..].find("```") {
-                return trim_ascii_ws(&stripped[pos..pos + rel_close]).to_string();
-            }
+    if starts_with_json {
+        if let Some(valid) = find_valid_balanced_json(&stripped, 0, stripped.len()) {
+            return valid;
         }
     }
 
-    if let Some(balanced) = find_balanced_json(&stripped, 0) {
+    // Pass 1: prioritize ```json ... ``` fences.
+    let mut search_pos = 0;
+    while let Some(rel_fence) = stripped[search_pos..].find("```") {
+        let fence_pos = search_pos + rel_fence;
+        let mut pos = fence_pos + 3;
+        let is_json_fence = starts_with_ignore_ascii_case(bytes, pos, b"json")
+            && (pos + 4 == bytes.len() || !bytes[pos + 4].is_ascii_alphanumeric());
+        if is_json_fence {
+            pos += 4;
+            while pos < bytes.len() && is_ascii_ws(bytes[pos]) {
+                pos += 1;
+            }
+            let close_limit = stripped[pos..]
+                .find("```")
+                .map(|rel| pos + rel)
+                .unwrap_or(stripped.len());
+            if let Some(extracted) = find_valid_balanced_json(&stripped, pos, close_limit) {
+                return extracted;
+            }
+            let raw_fenced = trim_ascii_ws(&stripped[pos..close_limit]);
+            if !raw_fenced.is_empty()
+                && serde_json::from_str::<serde_json::Value>(raw_fenced).is_ok()
+            {
+                return raw_fenced.to_string();
+            }
+        }
+        search_pos = fence_pos + 3;
+    }
+
+    // Pass 2: generic ``` ... ``` fences.
+    search_pos = 0;
+    while let Some(rel_fence) = stripped[search_pos..].find("```") {
+        let fence_pos = search_pos + rel_fence;
+        let mut pos = fence_pos + 3;
+        while pos < bytes.len() && bytes[pos] != b'\n' && bytes[pos] != b'\r' && !is_ascii_ws(bytes[pos]) {
+            pos += 1;
+        }
+        while pos < bytes.len() && is_ascii_ws(bytes[pos]) {
+            pos += 1;
+        }
+        let close_limit = stripped[pos..]
+            .find("```")
+            .map(|rel| pos + rel)
+            .unwrap_or(stripped.len());
+        if let Some(extracted) = find_valid_balanced_json(&stripped, pos, close_limit) {
+            return extracted;
+        }
+        search_pos = close_limit.min(stripped.len()).saturating_add(3).min(stripped.len());
+        if search_pos <= fence_pos + 3 {
+            search_pos = fence_pos + 3;
+        }
+    }
+
+    // Pass 3: any valid balanced JSON in stripped text.
+    if let Some(balanced) = find_valid_balanced_json(&stripped, 0, stripped.len()) {
         return balanced;
     }
 
@@ -238,11 +287,12 @@ pub fn sanitize_filename(input: &str) -> String {
     }
 
     let mut trimmed = trimmed_str.to_string();
-    let stem = match trimmed.rfind('.') {
+    let stem = match trimmed.find('.') {
         Some(dot_pos) => &trimmed[..dot_pos],
         None => trimmed.as_str(),
     };
-    if is_windows_reserved_stem(stem) {
+    let stem_trimmed = stem.trim_end_matches(' ');
+    if is_windows_reserved_stem(stem_trimmed) {
         trimmed.insert(0, '_');
     }
 

@@ -29,12 +29,19 @@ fn test_a1_ref_helpers() {
     assert_eq!(parse_a1_ref("A1").unwrap(), (0, 0));
     assert_eq!(parse_a1_ref("D2").unwrap(), (1, 3));
     assert_eq!(parse_a1_ref("$AA$10").unwrap(), (9, 26));
+    assert_eq!(parse_a1_ref("XFD1048576").unwrap(), (1_048_575, 16_383));
     assert_eq!(format_a1_ref(0, 0), "A1");
     assert_eq!(format_a1_ref(1, 3), "D2");
     assert_eq!(format_a1_ref(9, 26), "AA10");
     assert!(parse_a1_ref("A0").is_err());
+    assert!(parse_a1_ref("A01").is_err());
     assert!(parse_a1_ref("12").is_err());
     assert!(parse_a1_ref("").is_err());
+    assert!(parse_a1_ref("$$A1").is_err());
+    assert!(parse_a1_ref("$A$1$2").is_err());
+    assert!(parse_a1_ref("AAAA1").is_err());
+    assert!(parse_a1_ref("XFE1").is_err());
+    assert!(parse_a1_ref("A1048577").is_err());
 }
 
 #[test]
@@ -126,6 +133,7 @@ fn test_apply_target_patch_preserves_siblings() {
                 rows: None,
                 image_path: None,
                 caption: None,
+                width: None,
             },
             DocxBlock {
                 id: "block_1".to_string(),
@@ -136,6 +144,7 @@ fn test_apply_target_patch_preserves_siblings() {
                 rows: None,
                 image_path: None,
                 caption: None,
+                width: None,
             },
         ],
     });
@@ -170,6 +179,7 @@ fn test_apply_target_patch_preserves_siblings() {
                 index: 0,
                 layout: Some(json!(0)),
                 title: "Portada".to_string(),
+                subtitle: None,
                 body: "Subtítulo".to_string(),
                 notes: None,
                 image_path: None,
@@ -180,6 +190,7 @@ fn test_apply_target_patch_preserves_siblings() {
                 index: 1,
                 layout: Some(json!(1)),
                 title: "Agenda".to_string(),
+                subtitle: None,
                 body: "- Punto A".to_string(),
                 notes: Some("Nota inicial".to_string()),
                 image_path: None,
@@ -459,6 +470,239 @@ else:
         assert!(bridge.is_daemon_running());
         bridge.shutdown_daemon();
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_excel_empirical_bugfixes_and_roundtrips() {
+    use kofu_core::is_excel_formula;
+    use rust_xlsxwriter::Workbook;
+
+    // 1. Formula detection vs divider strings.
+    assert!(is_excel_formula("=B2*C2"));
+    assert!(is_excel_formula(" =SUM(A1:A5) "));
+    assert!(!is_excel_formula("==="));
+    assert!(!is_excel_formula("=== Sección 1 ==="));
+    assert!(!is_excel_formula("=="));
+    assert!(!is_excel_formula("="));
+
+    let dir = temp_test_dir("xlsx_empirical");
+
+    // 2. Sheet name sanitization: leading/trailing quotes, case-insensitive dedup, "history" -> "History_1".
+    let names_path = dir.join("sheet_names.xlsx");
+    let snap_names = XlsxSnapshot {
+        title: "Título Corporativo".to_string(),
+        sheets: vec![
+            XlsxSheet {
+                id: "sheet_0".to_string(),
+                name: "'Resumen'".to_string(),
+                headers: vec!["Col".to_string()],
+                rows: vec![vec![json!("=== Sección ===")]],
+                formulas: None,
+            },
+            XlsxSheet {
+                id: "sheet_1".to_string(),
+                name: "resumen".to_string(),
+                headers: vec!["Col".to_string()],
+                rows: vec![vec![json!(10)]],
+                formulas: None,
+            },
+            XlsxSheet {
+                id: "sheet_2".to_string(),
+                name: "history".to_string(),
+                headers: vec!["Col".to_string()],
+                rows: vec![vec![json!(20)]],
+                formulas: None,
+            },
+        ],
+    };
+    write_xlsx(&names_path, &snap_names).unwrap();
+    let rb_names = read_xlsx(&names_path).unwrap();
+    assert_eq!(rb_names.title, "Título Corporativo");
+    assert_eq!(rb_names.sheets[0].name, "Resumen");
+    assert_eq!(rb_names.sheets[0].rows[0][0], json!("=== Sección ==="));
+    assert!(rb_names.sheets[0].formulas.is_none());
+    assert_eq!(rb_names.sheets[1].name, "resumen_2");
+    assert_eq!(rb_names.sheets[2].name, "History_1");
+
+    // 3. Pure numeric/formula row 0 preserves headers: [].
+    let headerless_path = dir.join("headerless.xlsx");
+    let snap_headerless = XlsxSnapshot {
+        title: "".to_string(),
+        sheets: vec![XlsxSheet {
+            id: "sheet_0".to_string(),
+            name: "Datos".to_string(),
+            headers: Vec::new(),
+            rows: vec![
+                vec![json!(10), json!(20), json!("=A1+B1")],
+                vec![json!(30), json!(40), json!("=A2+B2")],
+            ],
+            formulas: None,
+        }],
+    };
+    write_xlsx(&headerless_path, &snap_headerless).unwrap();
+    let rb_headerless = read_xlsx(&headerless_path).unwrap();
+    assert!(rb_headerless.sheets[0].headers.is_empty());
+    assert_eq!(rb_headerless.sheets[0].rows.len(), 2);
+    assert_eq!(rb_headerless.sheets[0].rows[0][0], json!(10));
+    assert_eq!(rb_headerless.sheets[0].rows[0][2], json!("=A1+B1"));
+
+    // 4. Stale formulas do NOT overwrite static cells in rows.
+    let stale_path = dir.join("stale.xlsx");
+    let mut stale_formulas = BTreeMap::new();
+    stale_formulas.insert("B2".to_string(), "=1+1".to_string());
+    stale_formulas.insert("C2".to_string(), "=A2*10".to_string());
+    let snap_stale = XlsxSnapshot {
+        title: "StaleTest".to_string(),
+        sheets: vec![XlsxSheet {
+            id: "sheet_0".to_string(),
+            name: "Hoja1".to_string(),
+            headers: vec!["Item".to_string(), "Manual".to_string(), "Calc".to_string()],
+            rows: vec![vec![json!("X"), json!(999), json!("")]],
+            formulas: Some(stale_formulas),
+        }],
+    };
+    write_xlsx(&stale_path, &snap_stale).unwrap();
+    let rb_stale = read_xlsx(&stale_path).unwrap();
+    assert_eq!(rb_stale.sheets[0].rows[0][1], json!(999));
+    let f_map = rb_stale.sheets[0].formulas.as_ref().unwrap();
+    assert!(!f_map.contains_key("B2"));
+    assert_eq!(f_map.get("C2").map(String::as_str), Some("=A2*10"));
+
+    // 5. Offset worksheet starting at C3 anchors bounding box at (0, 0) (no phantom A1:B1).
+    let offset_path = dir.join("offset.xlsx");
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.write_string(2, 2, "ColC").unwrap();
+    ws.write_string(2, 3, "ColD").unwrap();
+    ws.write_number(3, 2, 15.0).unwrap();
+    ws.write_formula(3, 3, "=C4*2").unwrap();
+    wb.save(&offset_path).unwrap();
+
+    let rb_offset = read_xlsx(&offset_path).unwrap();
+    assert_eq!(rb_offset.sheets[0].rows.len(), 4);
+    assert_eq!(rb_offset.sheets[0].rows[0], vec![json!(""), json!(""), json!(""), json!("")]);
+    assert_eq!(rb_offset.sheets[0].rows[2], vec![json!(""), json!(""), json!("ColC"), json!("ColD")]);
+    assert_eq!(rb_offset.sheets[0].rows[3][2], json!(15));
+    assert_eq!(rb_offset.sheets[0].rows[3][3], json!("=C4*2"));
+
+    // 6. apply_target_patch validates A1 refs and cleans stale formulas overwritten by static rows.
+    let mut patch_snap = OfficeSnapshot::Xlsx(snap_stale);
+    assert!(apply_target_patch(
+        &mut patch_snap,
+        "sheet_0",
+        json!({ "formulas": { "BADREF": "=1+1" } })
+    )
+    .is_err());
+
+    let mut clean_formulas = BTreeMap::new();
+    clean_formulas.insert("B2".to_string(), "=1+1".to_string());
+    clean_formulas.insert("C2".to_string(), "=A2*10".to_string());
+    let mut patch_snap2 = OfficeSnapshot::Xlsx(XlsxSnapshot {
+        title: "Patch".to_string(),
+        sheets: vec![XlsxSheet {
+            id: "sheet_0".to_string(),
+            name: "Hoja1".to_string(),
+            headers: vec!["A".to_string(), "B".to_string(), "C".to_string()],
+            rows: vec![vec![json!(5), json!("=1+1"), json!("=A2*10")]],
+            formulas: Some(clean_formulas),
+        }],
+    });
+    apply_target_patch(
+        &mut patch_snap2,
+        "sheet_0",
+        json!({ "rows": [[5, 42, "=A2*10"]] }),
+    )
+    .unwrap();
+    if let OfficeSnapshot::Xlsx(x) = patch_snap2 {
+        let f = x.sheets[0].formulas.as_ref().unwrap();
+        assert!(!f.contains_key("B2"));
+        assert_eq!(f.get("C2").map(String::as_str), Some("=A2*10"));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_docx_block_kinds_and_pptx_subtitle_serde() {
+    let raw_docx = json!({
+        "format": "docx",
+        "title": "Doc",
+        "style": "professional",
+        "blocks": [
+            { "id": "b0", "kind": "document_title", "text": "Title" },
+            { "id": "b1", "kind": "document_subtitle", "text": "Sub" },
+            { "id": "b2", "kind": "numbered_list", "items": ["1", "2"] },
+            { "id": "b3", "kind": "code", "text": "fn main() {}" },
+            { "id": "b4", "kind": "quote", "text": "Cita" },
+            { "id": "b5", "kind": "image", "image_path": "img.png", "width": 4.5 }
+        ]
+    });
+    let snap: OfficeSnapshot = serde_json::from_value(raw_docx).unwrap();
+    if let OfficeSnapshot::Docx(doc) = snap {
+        assert_eq!(doc.blocks[0].kind, DocxBlockKind::DocumentTitle);
+        assert_eq!(doc.blocks[1].kind, DocxBlockKind::DocumentSubtitle);
+        assert_eq!(doc.blocks[2].kind, DocxBlockKind::NumberedList);
+        assert_eq!(doc.blocks[3].kind, DocxBlockKind::Code);
+        assert_eq!(doc.blocks[4].kind, DocxBlockKind::Quote);
+        assert_eq!(doc.blocks[5].width, Some(4.5));
+    } else {
+        panic!("expected Docx");
+    }
+
+    let raw_pptx = json!({
+        "format": "pptx",
+        "title": "Deck",
+        "slides": [
+            { "id": "s0", "index": 0, "title": "Portada", "subtitle": "Subtítulo", "body": "" }
+        ]
+    });
+    let ppt_snap: OfficeSnapshot = serde_json::from_value(raw_pptx).unwrap();
+    if let OfficeSnapshot::Pptx(p) = ppt_snap {
+        assert_eq!(p.slides[0].subtitle.as_deref(), Some("Subtítulo"));
+    } else {
+        panic!("expected Pptx");
+    }
+}
+
+#[test]
+fn test_office_bridge_daemon_timeout_kills_without_deadlock() {
+    let dir = temp_test_dir("daemon_timeout");
+    let worker = dir.join("hang_worker.py");
+    fs::write(
+        &worker,
+        r#"import sys, time
+sys.stderr.write("starting hung worker\n")
+sys.stderr.flush()
+if "--daemon" in sys.argv:
+    for _ in sys.stdin:
+        time.sleep(30)
+"#,
+    )
+    .unwrap();
+
+    std::env::set_var("KOFU_OFFICE_TIMEOUT_SECS", "1");
+    let bridge = OfficeBridge::new(PathBuf::from("python3"), worker);
+    let req = OfficeRequest {
+        format: OfficeFormat::Docx,
+        output_path: dir.join("timeout.docx"),
+        payload: json!({"title": "Hang"}),
+    };
+    let res = bridge.generate(&req);
+    std::env::remove_var("KOFU_OFFICE_TIMEOUT_SECS");
+
+    match res {
+        Err(OfficeBridgeError::WorkerFailed { stderr, .. }) => {
+            assert!(stderr.contains("timed out"), "unexpected stderr: {stderr}");
+            assert!(
+                stderr.contains("starting hung worker"),
+                "stderr ring buffer missing output: {stderr}"
+            );
+        }
+        other => panic!("expected timeout WorkerFailed, got {other:?}"),
+    }
+    assert!(!bridge.is_daemon_running());
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -4,16 +4,16 @@ Milestone 3 verification suite: Frontend static structural/syntax validation,
 catalog parity with backend catalog.py, and M3 bug/perf/security/a11y contracts.
 """
 import html.parser
+import json
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-BACKEND_SRC = PROJECT_ROOT / "backend" / "src"
+MODELS_CATALOG_KBIN = PROJECT_ROOT / "rust" / "kofu-core" / "data" / "models_catalog.kbin"
 WEB_DIR = PROJECT_ROOT / "web"
-
-if str(BACKEND_SRC) not in sys.path:
-    sys.path.insert(0, str(BACKEND_SRC))
 
 
 def _scan_js_delimiters(source: str, start_pos: int = 0, stop_on_top_brace: bool = False):
@@ -303,8 +303,24 @@ def test_frontend_markdown_upload_presets_clipboard_and_a11y_contracts():
     assert "seenNorm.has(norm)" in pop_fn
 
 
+def _decode_kbin_json(path: Path):
+    raw = path.read_bytes()
+    assert len(raw) >= 14, f"KBIN header truncated in {path}"
+    assert raw[:4] == b"KBIN", f"Invalid KBIN magic in {path}"
+    assert raw[4] == 1, f"Unsupported KBIN version {raw[4]} in {path}"
+    assert raw[5] == 2, f"Expected KBIN JSON kind (2), got {raw[5]} in {path}"
+    uncompressed_len, expected_crc = struct.unpack("<II", raw[6:14])
+    payload = zlib.decompress(raw[14:])
+    assert len(payload) == uncompressed_len, f"Length mismatch in {path}"
+    assert (zlib.crc32(payload) & 0xFFFFFFFF) == expected_crc, f"CRC32 mismatch in {path}"
+    return json.loads(payload.decode("utf-8"))
+
+
 def test_frontend_backend_catalog_resources_and_workflows_parity():
-    import catalog
+    catalog_data = _decode_kbin_json(MODELS_CATALOG_KBIN)
+    model_catalog = catalog_data["models"]
+    hub_resources = catalog_data["resources"]
+    hub_workflows = catalog_data["workflows"]
 
     app_js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
 
@@ -323,10 +339,17 @@ def test_frontend_backend_catalog_resources_and_workflows_parity():
         ctx = int(re.search(r'\bcontext_window:\s*(\d+)', body).group(1))
         selectable = re.search(r'\bselectable:\s*(true|false)', body).group(1) == "true"
         featured = re.search(r'\bfeatured:\s*(true|false)', body).group(1) == "true"
-        fe_by_id[mid] = {"tab": tab, "context_window": ctx, "selectable": selectable, "featured": featured}
+        gguf_repo_match = re.search(r'\bgguf_repo:\s*"([^"]+)"', body)
+        fe_by_id[mid] = {
+            "tab": tab,
+            "context_window": ctx,
+            "selectable": selectable,
+            "featured": featured,
+            "gguf_repo": gguf_repo_match.group(1) if gguf_repo_match else None,
+        }
 
-    assert len(fe_entries) == len(catalog.MODEL_CATALOG)
-    for m in catalog.MODEL_CATALOG:
+    assert len(fe_entries) == len(model_catalog)
+    for m in model_catalog:
         mid = m["id"]
         assert mid in fe_by_id, f"Model {mid} missing from BUILTIN_MODEL_CATALOG"
         fe = fe_by_id[mid]
@@ -334,16 +357,58 @@ def test_frontend_backend_catalog_resources_and_workflows_parity():
         assert fe["context_window"] == m["context_window"], f"{mid} context_window drift"
         assert fe["selectable"] == m["selectable"], f"{mid} selectable drift"
         assert fe["featured"] == m["featured"], f"{mid} featured drift"
+        assert fe["gguf_repo"] == m.get("gguf_repo"), f"{mid} gguf_repo drift"
 
     # Check HUB_RESOURCES parity
-    for r in catalog.HUB_RESOURCES:
+    for r in hub_resources:
         assert f'id: "{r["id"]}"' in res_block, f"Resource {r['id']} missing from BUILTIN_HUB_RESOURCES"
 
     # Check HUB_WORKFLOWS parity (id, doc_type, template, model)
-    for wf in catalog.HUB_WORKFLOWS:
+    for wf in hub_workflows:
         wf_match = re.search(rf'id:\s*"{re.escape(wf["id"])}"[\s\S]*?\}}', wf_block)
         assert wf_match is not None, f"Workflow {wf['id']} missing from BUILTIN_HUB_WORKFLOWS"
         wf_chunk = wf_match.group(0)
         assert f'doc_type: "{wf["doc_type"]}"' in wf_chunk
         assert f'model: "{wf["model"]}"' in wf_chunk
         assert f'template: "{wf["template"]}"' in wf_chunk
+
+
+def test_frontend_r5_r7_tauri_wiring_and_model_downloads():
+    index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    app_js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+
+    # R5: APA 7 suggestion card maps to real .dotx filename
+    assert 'data-template="APA7_Ensayo_Academico.dotx"' in index_html
+    assert 'data-template="Plantillas APA 7"' not in index_html
+
+    # R7: 1-Click Model Download button & polling wiring
+    card_fn = _extract_js_function(app_js, "buildModelOrResourceCardHtml")
+    assert "btn-download-model" in card_fn
+    assert "model-link-btn" in card_fn
+    assert "entry.gguf_repo" in card_fn
+    assert 'data-downloading="true"' in card_fn
+
+    modal_fn = _extract_js_function(app_js, "initModelsModalDelegation")
+    assert ".btn-download-model" in modal_fn
+    assert "/models/download/cancel" in modal_fn
+    assert "/models/download/status" in modal_fn
+    assert "/models/download" in modal_fn
+
+    # R7: Tauri WebView downloads (save_file_as) & external links (open_external_url)
+    bind_fn = _extract_js_function(app_js, "bindEvents")
+    assert ".download-action-btn[href]" in bind_fn
+    assert ".template-download-btn[href]" in bind_fn
+    assert '"save_file_as"' in bind_fn
+    assert '"open_external_url"' in bind_fn
+
+    # R7: Active engine status & composer excel template hide
+    health_fn = _extract_js_function(app_js, "checkLocalEngineHealth")
+    assert "active_engine" in health_fn
+    assert "llama_server_running" in health_fn
+    assert "local_ggufs" in health_fn
+    assert "llama.cpp OK" in health_fn
+    assert "Ollama (Fallback)" in health_fn
+    assert "Sin modelo activo" in health_fn
+
+    preset_fn = _extract_js_function(app_js, "applyComposerPreset")
+    assert 'docType === "excel"' in preset_fn

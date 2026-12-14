@@ -40,6 +40,11 @@ fn test_strip_think_tags_parity() {
         "Mid"
     );
     assert_eq!(strip_think_tags("<think>only thought"), "");
+    // Nested <think> tags handled with depth counter.
+    assert_eq!(
+        strip_think_tags("<think>outer <think>inner</think> still thinking</think>Answer"),
+        "Answer"
+    );
 }
 
 #[test]
@@ -58,6 +63,16 @@ fn test_extract_json_parity() {
     assert_eq!(extract_json(raw_with_fence), raw_with_fence);
     // Unbalanced prefix bracket skipped in favor of next valid object.
     assert_eq!(extract_json("{ broken [ {\"valid\": 1}"), "{\"valid\": 1}");
+    // Balanced-looking invalid JSON skipped in favor of valid JSON.
+    assert_eq!(
+        extract_json("{not: valid json} then {\"ok\": 42}"),
+        "{\"ok\": 42}"
+    );
+    // Prioritize ```json fence over an earlier ```python fence.
+    assert_eq!(
+        extract_json("```python\nx = {1: 2}\n```\n\n```json\n{\"winner\": true}\n```"),
+        "{\"winner\": true}"
+    );
     // Fallback to trimmed text.
     assert_eq!(extract_json("  no json here  "), "no json here");
 }
@@ -75,6 +90,8 @@ fn test_sanitize_filename_parity() {
     assert_eq!(sanitize_filename("...  "), "documento_kofu");
     assert_eq!(sanitize_filename("dir/sub\\report:v1?.docx"), "report_v1_.docx");
     assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+    assert_eq!(sanitize_filename("CON.tar.gz"), "_CON.tar.gz");
+    assert_eq!(sanitize_filename("AUX .txt"), "_AUX .txt");
     assert_eq!(sanitize_filename("com3"), "_com3");
     assert_eq!(sanitize_filename("LPT9.pptx"), "_LPT9.pptx");
 
@@ -131,6 +148,25 @@ fn test_paths_and_dotenv_loading() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(std::env::var(key).unwrap(), "hello_kofu");
     std::env::remove_var(key);
+
+    // target/debug exec_dir with writable base_dir sets data_dir = base_dir and resolves bin_dir/models_dir.
+    let base_dir = dir.join("repo_root");
+    let target_exec = base_dir.join("target").join("debug");
+    fs::create_dir_all(&target_exec).unwrap();
+    fs::create_dir_all(base_dir.join("bin")).unwrap();
+    fs::create_dir_all(base_dir.join("models")).unwrap();
+    #[cfg(target_os = "windows")]
+    fs::write(base_dir.join("bin").join("llama-server.exe"), b"bin").unwrap();
+    #[cfg(not(target_os = "windows"))]
+    fs::write(base_dir.join("bin").join("llama-server"), b"bin").unwrap();
+    fs::write(base_dir.join("models").join("base.gguf"), b"gguf").unwrap();
+
+    let dev_paths = KofuPaths::from_dirs(base_dir.clone(), target_exec);
+    assert_eq!(dev_paths.data_dir, base_dir);
+    assert_eq!(dev_paths.bin_dir, base_dir.join("bin"));
+    assert_eq!(dev_paths.models_dir, base_dir.join("models"));
+    dev_paths.ensure_dirs().unwrap();
+    assert!(dev_paths.models_dir.is_dir());
 
     let _ = fs::remove_dir_all(&dir);
 }

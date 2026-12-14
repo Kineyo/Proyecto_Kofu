@@ -2,11 +2,15 @@
 
 use std::env;
 use std::fs;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use thiserror::Error;
 
 /// Errors raised while managing `llama-server`.
@@ -18,6 +22,69 @@ pub enum LlamaServerError {
         #[source]
         source: std::io::Error,
     },
+}
+
+/// Thread-safe runtime state shared between [`LlamaServerManager`] and [`crate::llm_client::LlmClient`].
+#[derive(Debug)]
+pub struct LlamaRuntimeState {
+    pub active: AtomicBool,
+    pub base_url: RwLock<String>,
+    pub active_model: RwLock<Option<String>>,
+}
+
+impl LlamaRuntimeState {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            base_url: RwLock::new(base_url.into()),
+            active_model: RwLock::new(None),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    pub fn get_base_url(&self) -> String {
+        self.base_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_base_url(&self, url: impl Into<String>) {
+        let mut guard = self.base_url.write().unwrap_or_else(|e| e.into_inner());
+        *guard = url.into();
+    }
+
+    pub fn get_active_model(&self) -> Option<String> {
+        self.active_model
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_active_model(&self, model: Option<String>) {
+        let mut guard = self.active_model.write().unwrap_or_else(|e| e.into_inner());
+        *guard = model;
+    }
+
+    pub fn mark_active(&self, base_url: &str, model: Option<String>) {
+        self.set_base_url(base_url);
+        self.set_active_model(model);
+        self.active.store(true, Ordering::Release);
+    }
+
+    pub fn mark_inactive(&self) {
+        self.active.store(false, Ordering::Release);
+        self.set_active_model(None);
+    }
+}
+
+impl Default for LlamaRuntimeState {
+    fn default() -> Self {
+        Self::new("http://127.0.0.1:11435")
+    }
 }
 
 /// Configuration for [`LlamaServerManager`].
@@ -52,19 +119,37 @@ impl LlamaServerConfig {
 pub struct LlamaServerManager {
     config: LlamaServerConfig,
     child: Option<Child>,
-    set_active_env: bool,
+    state: Arc<LlamaRuntimeState>,
 }
 
 impl LlamaServerManager {
     pub fn new(config: LlamaServerConfig) -> Self {
+        let state = Arc::new(LlamaRuntimeState::new(config.base_url()));
         Self {
             config,
             child: None,
-            set_active_env: false,
+            state,
         }
     }
 
-    /// Resolves the `llama-server` binary path (`bin/llama-server[.exe]`).
+    pub fn with_state(config: LlamaServerConfig, state: Arc<LlamaRuntimeState>) -> Self {
+        state.set_base_url(config.base_url());
+        Self {
+            config,
+            child: None,
+            state,
+        }
+    }
+
+    pub fn state(&self) -> Arc<LlamaRuntimeState> {
+        Arc::clone(&self.state)
+    }
+
+    pub fn config(&self) -> &LlamaServerConfig {
+        &self.config
+    }
+
+    /// Resolves the `llama-server` binary path (`bin/llama-server[.exe]`, then `PATH`).
     pub fn resolve_binary(&self) -> Option<PathBuf> {
         #[cfg(target_os = "windows")]
         let bin_name = "llama-server.exe";
@@ -72,7 +157,19 @@ impl LlamaServerManager {
         let bin_name = "llama-server";
 
         let candidate = self.config.bin_dir.join(bin_name);
-        candidate.is_file().then_some(candidate)
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+
+        if let Some(path_var) = env::var_os("PATH") {
+            for dir in env::split_paths(&path_var) {
+                let in_path = dir.join(bin_name);
+                if in_path.is_file() {
+                    return Some(in_path);
+                }
+            }
+        }
+        None
     }
 
     /// Resolves the GGUF model path (`explicit_model`, `KOFU_GGUF_MODEL`, or first sorted `models/*.gguf`).
@@ -90,13 +187,28 @@ impl LlamaServerManager {
                 return p.is_file().then_some(p);
             }
         }
-        find_first_gguf(&self.config.models_dir)
+        self.list_local_ggufs().into_iter().next()
     }
 
-    /// Starts `llama-server` if the binary and a `.gguf` model exist and the port is not already in use.
-    /// Returns `Ok(true)` if a new process was spawned, `Ok(false)` if skipped/already running.
+    /// Lists all `.gguf` files in `models_dir`, sorted deterministically.
+    pub fn list_local_ggufs(&self) -> Vec<PathBuf> {
+        list_ggufs_in_dir(&self.config.models_dir)
+    }
+
+    /// Starts `llama-server` if needed, reusing an already healthy instance on `config.base_url()`.
+    ///
+    /// Probes free ports `11435..=11455` if the preferred port is occupied by a non-llama process,
+    /// passes low-latency flags, and automatically retries without `--flash-attn auto` or with
+    /// `-ngl 0` if the child exits quickly with an error.
     pub fn start(&mut self) -> Result<bool, LlamaServerError> {
         if self.is_running() {
+            self.state.active.store(true, Ordering::Release);
+            return Ok(false);
+        }
+
+        let configured_url = self.config.base_url();
+        if let Some(existing_model) = probe_llama_healthy(&configured_url) {
+            self.state.mark_active(&configured_url, existing_model);
             return Ok(false);
         }
 
@@ -108,39 +220,98 @@ impl LlamaServerManager {
         };
 
         if is_port_open(&self.config.host, self.config.port) {
-            return Ok(false);
+            let Some(free_port) = find_free_llama_port(&self.config.host) else {
+                return Ok(false);
+            };
+            self.config.port = free_port;
         }
 
-        let mut cmd = Command::new(&llama_bin);
-        cmd.arg("-m")
-            .arg(&gguf_model)
-            .arg("--host")
-            .arg(&self.config.host)
-            .arg("--port")
-            .arg(self.config.port.to_string())
-            .arg("-c")
-            .arg(self.config.ctx_size.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        let ctx_size = env_u32("KOFU_LLAMA_CTX").unwrap_or(self.config.ctx_size);
+        let ngl = env_i32("KOFU_LLAMA_NGL").unwrap_or(99);
+        let default_threads = (thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            / 2)
+        .clamp(2, 16);
+        let threads = env_usize("KOFU_LLAMA_THREADS").unwrap_or(default_threads);
+        let use_flash_attn = env::var("KOFU_LLAMA_FA").as_deref() != Ok("0");
 
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut attempts: Vec<(i32, bool)> = vec![(ngl, use_flash_attn)];
+        if use_flash_attn {
+            attempts.push((ngl, false));
+        }
+        if ngl != 0 {
+            attempts.push((0, false));
         }
 
-        let child = cmd.spawn().map_err(|source| LlamaServerError::Spawn {
-            path: llama_bin,
-            source,
-        })?;
+        let model_label = gguf_model
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string());
 
-        self.child = Some(child);
-        env::set_var("KOFU_LLAMA_SERVER_ACTIVE", "1");
-        env::set_var("LLAMA_SERVER_URL", self.config.base_url());
-        self.set_active_env = true;
-        Ok(true)
+        for (attempt_ngl, attempt_fa) in attempts {
+            let mut cmd = build_llama_command(
+                &llama_bin,
+                &gguf_model,
+                &self.config.host,
+                self.config.port,
+                ctx_size,
+                attempt_ngl,
+                threads,
+                attempt_fa,
+            );
+
+            let mut child = cmd.spawn().map_err(|source| LlamaServerError::Spawn {
+                path: llama_bin.clone(),
+                source,
+            })?;
+
+            match settle_child_startup(&mut child, &self.config.base_url()) {
+                StartupOutcome::Running => {
+                    self.child = Some(child);
+                    self.state
+                        .mark_active(&self.config.base_url(), model_label);
+                    return Ok(true);
+                }
+                StartupOutcome::ExitedSuccess => {
+                    self.state.mark_inactive();
+                    return Ok(false);
+                }
+                StartupOutcome::ExitedError => {
+                    continue;
+                }
+            }
+        }
+
+        self.state.mark_inactive();
+        Ok(false)
+    }
+
+    /// Stops any active `llama-server` process and restarts with `path`.
+    pub fn switch_model(&mut self, path: &Path) -> Result<bool, LlamaServerError> {
+        self.stop();
+        self.config.explicit_model = Some(path.to_path_buf());
+        self.start()
+    }
+
+    /// Polls until `llama-server` responds to `/health` or `/v1/models`, or until `timeout` expires.
+    pub fn wait_ready(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.child.is_some() && !self.is_running() {
+                self.state.mark_inactive();
+                return false;
+            }
+            let url = self.config.base_url();
+            if let Some(model_opt) = probe_llama_healthy(&url) {
+                let active_model = model_opt.or_else(|| self.state.get_active_model());
+                self.state.mark_active(&url, active_model);
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Returns `true` if the managed child process is currently alive.
@@ -152,6 +323,7 @@ impl LlamaServerManager {
             Ok(None) => true,
             Ok(Some(_)) | Err(_) => {
                 self.child = None;
+                self.state.mark_inactive();
                 false
             }
         }
@@ -170,10 +342,7 @@ impl LlamaServerManager {
                 let _ = child.wait();
             }
         }
-        if self.set_active_env {
-            env::remove_var("KOFU_LLAMA_SERVER_ACTIVE");
-            self.set_active_env = false;
-        }
+        self.state.mark_inactive();
     }
 }
 
@@ -183,8 +352,130 @@ impl Drop for LlamaServerManager {
     }
 }
 
-fn find_first_gguf(dir: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
+enum StartupOutcome {
+    Running,
+    ExitedSuccess,
+    ExitedError,
+}
+
+fn settle_child_startup(child: &mut Child, base_url: &str) -> StartupOutcome {
+    for step in 0..8 {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    StartupOutcome::ExitedSuccess
+                } else {
+                    StartupOutcome::ExitedError
+                };
+            }
+            Ok(None) => {
+                if step > 0 && probe_llama_healthy(base_url).is_some() {
+                    return StartupOutcome::Running;
+                }
+            }
+            Err(_) => return StartupOutcome::ExitedError,
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    StartupOutcome::Running
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_llama_command(
+    llama_bin: &Path,
+    gguf_model: &Path,
+    host: &str,
+    port: u16,
+    ctx_size: u32,
+    ngl: i32,
+    threads: usize,
+    flash_attn: bool,
+) -> Command {
+    let mut cmd = Command::new(llama_bin);
+    cmd.arg("-m")
+        .arg(gguf_model)
+        .arg("--host")
+        .arg(host)
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("-c")
+        .arg(ctx_size.to_string())
+        .arg("-ngl")
+        .arg(ngl.to_string())
+        .arg("-t")
+        .arg(threads.to_string())
+        .arg("-b")
+        .arg("1024")
+        .arg("-ub")
+        .arg("512")
+        .arg("-np")
+        .arg("2")
+        .arg("--cont-batching")
+        .arg("--cache-reuse")
+        .arg("256")
+        .arg("--jinja");
+
+    if flash_attn {
+        cmd.arg("--flash-attn").arg("auto");
+    }
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    cmd
+}
+
+/// Probes `GET /health` and `GET /v1/models` on `base_url`.
+/// Returns `Some(active_model_opt)` when a healthy `llama-server` responds, or `None` otherwise.
+fn probe_llama_healthy(base_url: &str) -> Option<Option<String>> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_millis(350))
+        .timeout_read(Duration::from_millis(750))
+        .build();
+
+    if let Ok(resp) = agent.get(&format!("{base_url}/v1/models")).call() {
+        if resp.status() == 200 {
+            if let Ok(val) = resp.into_json::<Value>() {
+                if let Some(arr) = val.get("data").and_then(Value::as_array) {
+                    let first_id = arr
+                        .iter()
+                        .filter_map(|m| m.get("id").and_then(Value::as_str))
+                        .find(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    return Some(first_id);
+                }
+            }
+            return Some(None);
+        }
+    }
+
+    if let Ok(resp) = agent.get(&format!("{base_url}/health")).call() {
+        if resp.status() == 200 {
+            return Some(None);
+        }
+    }
+
+    None
+}
+
+fn find_free_llama_port(host: &str) -> Option<u16> {
+    (11435..=11455).find(|&port| {
+        !is_port_open(host, port) && TcpListener::bind((host, port)).is_ok()
+    })
+}
+
+fn list_ggufs_in_dir(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut ggufs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
@@ -196,12 +487,32 @@ fn find_first_gguf(dir: &Path) -> Option<PathBuf> {
         })
         .collect();
     ggufs.sort();
-    ggufs.into_iter().next()
+    ggufs
 }
 
 fn is_port_open(host: &str, port: u16) -> bool {
     let Ok(addr) = format!("{host}:{port}").parse::<SocketAddr>() else {
         return false;
     };
-    TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+fn env_u32(key: &str) -> Option<u32> {
+    env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&v| v > 0)
+}
+
+fn env_i32(key: &str) -> Option<i32> {
+    env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+}
+
+fn env_usize(key: &str) -> Option<usize> {
+    env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&v| v > 0)
 }

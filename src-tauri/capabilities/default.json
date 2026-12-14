@@ -4,6 +4,8 @@
   "description": "Default capability for Kofu main window",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "dialog:default",
+    "opener:default"
   ]
 }
