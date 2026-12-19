@@ -134,7 +134,7 @@ fn test_kbin_roundtrip_and_crc_corruption_detection() {
     // Ensure embedded models_catalog.kbin decodes cleanly
     let catalog = load_models_catalog();
     assert_eq!(catalog.categories.len(), 5);
-    assert_eq!(catalog.models.len(), 33);
+    assert_eq!(catalog.models.len(), 35);
 }
 
 #[test]
@@ -218,6 +218,15 @@ fn test_tokenizer_and_base_rag_kbin_bm25_and_roundtrip() {
         .docs
         .iter()
         .any(|d| d.source_kind == RagSourceKind::AlpacaEs));
+    assert!(base_rag
+        .docs
+        .iter()
+        .any(|d| d.source_kind == RagSourceKind::MudaRagEs));
+
+    let muda_rag = kofu_core::load_muda_rag();
+    assert_eq!(muda_rag.docs.len(), 2500);
+    let muda_hits = muda_rag.retrieve_bm25("PostgreSQL telemetria sensores Rust", 3);
+    assert!(!muda_hits.is_empty(), "expected BM25 hits from muda_rag_synthetic_es.kbin");
 
     let hits = base_rag.retrieve_bm25("inteligencia artificial agentes autonomos", 5);
     assert!(!hits.is_empty(), "expected BM25 hits from base RAG");

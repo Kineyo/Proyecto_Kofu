@@ -9,11 +9,12 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kofu_core::{
-    decode_json_kbin, generate_pptx_deck, generate_word_document, ingest_bytes,
-    load_models_catalog, sanitize_filename, write_xlsx, DocPipelineResult, DownloadError,
-    DownloadManager, GenerateOptions, KofuPaths, LlamaServerManager, LlmClient, LlmError,
-    OfficeBridge, OfficeFormat, OfficeRequest, OfficeResponse, OfficeSnapshot, XlsxSnapshot,
-    MAX_ZIP_ENTRIES, MAX_ZIP_UNCOMPRESSED_BYTES, NO_MODEL_ERROR_CODE,
+    decode_json_kbin, generate_pptx_deck, generate_word_document, ingest_bytes, is_cpu_only_build,
+    load_base_rag, load_models_catalog, load_muda_rag, load_style_guides, memory_snapshot,
+    sanitize_filename, style_template_hint, token_usage, write_xlsx, DocPipelineResult, DocSize,
+    DownloadError, DownloadManager, GenerateOptions, KofuPaths, LlamaServerManager, LlmClient,
+    LlmError, ModelRole, OfficeBridge, OfficeFormat, OfficeRequest, OfficeResponse, OfficeSnapshot,
+    XlsxSnapshot, MAX_ZIP_ENTRIES, MAX_ZIP_UNCOMPRESSED_BYTES, NO_MODEL_ERROR_CODE,
 };
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -482,6 +483,9 @@ fn handle_connection(mut stream: TcpStream, ctx: &BridgeContext) -> std::io::Res
 
     let (status, payload) = match (method, path) {
         ("GET", "/health") => handle_health(ctx),
+        ("GET", "/usage") => handle_usage(ctx),
+        ("GET", "/archive") => handle_archive(ctx),
+        ("GET", "/doc/options") => handle_doc_options(),
         ("GET", "/ollama/models") => handle_ollama_models(ctx),
         ("GET", "/models/catalog") => handle_models_catalog(ctx),
         ("POST", "/models/download") => handle_model_download(&body, ctx),
@@ -598,6 +602,126 @@ fn is_model_installed(model_id: &str, installed_models: &[String]) -> bool {
         let inst_raw = installed.trim().to_ascii_lowercase();
         inst_raw == target_raw || normalize_model_tag(&inst_raw) == target_norm
     })
+}
+
+fn handle_usage(ctx: &BridgeContext) -> (u16, Value) {
+    let mem = memory_snapshot();
+    let tokens = token_usage();
+    let base_docs = load_base_rag().docs.len();
+    let muda_docs = load_muda_rag().docs.len();
+    let active_engine = ctx.llm.active_provider().unwrap_or("none");
+    let llama_running = ctx
+        .llama_server
+        .lock()
+        .map(|mut m| m.is_running() || m.state().is_active())
+        .unwrap_or(false);
+    (
+        200,
+        json!({
+            "ok": true,
+            "memory": mem,
+            "tokens": tokens,
+            "rag_docs": base_docs,
+            "muda_rag_docs": muda_docs,
+            "active_engine": active_engine,
+            "llama_server_running": llama_running,
+            "output_dir": ctx.paths.output_dir.display().to_string(),
+        }),
+    )
+}
+
+fn handle_archive(ctx: &BridgeContext) -> (u16, Value) {
+    let mut files: Vec<(SystemTime, Value)> = Vec::new();
+    let root = fs::canonicalize(&ctx.paths.output_dir)
+        .unwrap_or_else(|_| ctx.paths.output_dir.clone());
+    if let Ok(rd) = fs::read_dir(&root) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(canon) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if !canon.starts_with(&root) || !canon.is_file() {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(
+                ext.as_str(),
+                "docx" | "pptx" | "xlsx" | "md" | "txt" | "pdf" | "json"
+            ) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            let mtime_secs = modified
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            files.push((
+                modified,
+                json!({
+                    "name": name,
+                    "format": ext,
+                    "size_bytes": meta.len(),
+                    "mtime_secs": mtime_secs,
+                    "download_url": format!("/download/{name}"),
+                }),
+            ));
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.truncate(200);
+    let items: Vec<Value> = files.into_iter().map(|(_, v)| v).collect();
+    (
+        200,
+        json!({
+            "ok": true,
+            "output_dir": ctx.paths.output_dir.display().to_string(),
+            "files": items,
+        }),
+    )
+}
+
+fn handle_doc_options() -> (u16, Value) {
+    let sizes: Vec<Value> = DocSize::ALL
+        .iter()
+        .map(|s| {
+            let (w_min, w_max) = s.target_words();
+            let (s_min, s_max) = s.target_slides();
+            json!({
+                "id": s.id(),
+                "label": s.label(),
+                "description": s.description(),
+                "words": [w_min, w_max],
+                "slides": [s_min, s_max],
+            })
+        })
+        .collect();
+    let styles: Vec<Value> = load_style_guides()
+        .iter()
+        .map(|g| {
+            json!({
+                "id": g.id,
+                "label": g.label,
+                "format": g.format,
+                "tone": g.tone,
+            })
+        })
+        .collect();
+    (
+        200,
+        json!({
+            "ok": true,
+            "sizes": sizes,
+            "styles": styles,
+        }),
+    )
 }
 
 fn handle_models_catalog(ctx: &BridgeContext) -> (u16, Value) {
@@ -846,6 +970,17 @@ fn handle_chat_stream(
         );
     }
 
+    if is_cpu_only_build(&ctx.paths.exec_dir) {
+        if let Ok(mut mgr) = ctx.llama_server.lock() {
+            if mgr
+                .hot_swap_for_role(ModelRole::Chat, &ctx.paths.exec_dir)
+                .is_ok()
+            {
+                ctx.llm.invalidate_cache();
+            }
+        }
+    }
+
     let opts = build_generate_options_from_json(&req);
     let _ = stream.set_write_timeout(Some(SSE_WRITE_TIMEOUT));
     write_sse_headers(stream, allowed_origin)?;
@@ -895,6 +1030,17 @@ fn handle_chat(body: &[u8], ctx: &BridgeContext) -> (u16, Value) {
 
     if prompt.trim().is_empty() {
         return (400, err_json("Missing 'message' or 'prompt'"));
+    }
+
+    if is_cpu_only_build(&ctx.paths.exec_dir) {
+        if let Ok(mut mgr) = ctx.llama_server.lock() {
+            if mgr
+                .hot_swap_for_role(ModelRole::Chat, &ctx.paths.exec_dir)
+                .is_ok()
+            {
+                ctx.llm.invalidate_cache();
+            }
+        }
     }
 
     let opts = build_generate_options_from_json(&req);
@@ -1279,22 +1425,49 @@ fn generate_office_content_with_llm<F: FnMut(u8, &str)>(
     cancel: Option<&AtomicBool>,
     on_progress: F,
 ) -> Result<DocPipelineResult, (u16, Value)> {
-    let topic = req
+    let raw_topic = req
         .get("topic")
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let template_name = req
+    let is_pptx = matches!(format, OfficeFormat::Pptx);
+    let topic = match req
+        .get("doc_size")
+        .and_then(Value::as_str)
+        .and_then(DocSize::from_id)
+    {
+        Some(size) if !raw_topic.is_empty() => size.apply_to_topic(&raw_topic, is_pptx),
+        _ => raw_topic,
+    };
+    let explicit_template = req
         .get("template")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let template_name = explicit_template.or_else(|| {
+        req.get("writing_style")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+            .map(style_template_hint)
+    });
     let source_content = req
         .get("source_content")
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
+    if is_cpu_only_build(&ctx.paths.exec_dir) {
+        if let Ok(mut mgr) = ctx.llama_server.lock() {
+            if mgr
+                .hot_swap_for_role(ModelRole::Document, &ctx.paths.exec_dir)
+                .is_ok()
+            {
+                ctx.llm.invalidate_cache();
+            }
+        }
+    }
+
     let opts = build_generate_options_from_json(req);
 
     let pipeline_res = match format {

@@ -12,6 +12,8 @@ use crate::llm_client::LlmClient;
 
 /// Compressed KBIN v1 binary of the base Wikipedia ES + Alpaca ES knowledge index.
 pub const BASE_RAG_KBIN: &[u8] = include_bytes!("../data/kofu_rag_wiki_alpaca.kbin");
+/// Compressed KBIN v1 binary of the `shebxyd/muda-rag-synthetic-es` knowledge index.
+pub const MUDA_RAG_KBIN: &[u8] = include_bytes!("../data/muda_rag_synthetic_es.kbin");
 
 const STOPWORDS_ES_EN: &[&str] = &[
     "de", "la", "que", "el", "en", "y", "a", "los", "del", "se", "las", "por", "un", "para",
@@ -27,6 +29,7 @@ const STOPWORDS_ES_EN: &[&str] = &[
 
 static STOPWORD_SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
 static BASE_RAG_INDEX: OnceLock<RagIndex> = OnceLock::new();
+static MUDA_RAG_INDEX: OnceLock<RagIndex> = OnceLock::new();
 
 fn stopword_set() -> &'static HashSet<&'static str> {
     STOPWORD_SET.get_or_init(|| STOPWORDS_ES_EN.iter().copied().collect())
@@ -38,6 +41,7 @@ pub enum RagSourceKind {
     WikipediaEs = 1,
     AlpacaEs = 2,
     UserAttachment = 3,
+    MudaRagEs = 4,
 }
 
 impl RagSourceKind {
@@ -46,6 +50,7 @@ impl RagSourceKind {
             1 => Ok(Self::WikipediaEs),
             2 => Ok(Self::AlpacaEs),
             3 => Ok(Self::UserAttachment),
+            4 => Ok(Self::MudaRagEs),
             other => Err(BinaryStoreError::CorruptLayout(format!(
                 "invalid RagSourceKind byte: {other}"
             ))),
@@ -99,6 +104,8 @@ pub struct FusedRagContext {
     pub user_sources: Vec<String>,
     pub wiki_sources: Vec<String>,
     pub alpaca_patterns_count: usize,
+    #[serde(default)]
+    pub muda_rag_sources: Vec<String>,
 }
 
 #[inline]
@@ -337,11 +344,59 @@ pub fn decode_rag_index_kbin(bytes: &[u8]) -> Result<RagIndex, BinaryStoreError>
     Ok(RagIndex { docs, avgdl, terms })
 }
 
-/// Loads and caches the embedded Wikipedia ES + Alpaca ES knowledge base from `kofu_rag_wiki_alpaca.kbin`.
+/// Loads and caches the embedded `shebxyd/muda-rag-synthetic-es` knowledge base from `muda_rag_synthetic_es.kbin`.
+pub fn load_muda_rag() -> &'static RagIndex {
+    MUDA_RAG_INDEX.get_or_init(|| {
+        decode_rag_index_kbin(MUDA_RAG_KBIN)
+            .expect("embedded muda_rag_synthetic_es.kbin must be valid Kind=1 KBIN")
+    })
+}
+
+/// Loads and caches the embedded base RAG knowledge base (Wikipedia ES + Alpaca ES + Muda-RAG Synthetic ES).
 pub fn load_base_rag() -> &'static RagIndex {
     BASE_RAG_INDEX.get_or_init(|| {
-        decode_rag_index_kbin(BASE_RAG_KBIN)
-            .expect("embedded kofu_rag_wiki_alpaca.kbin must be valid Kind=1 KBIN")
+        let wiki_alpaca = decode_rag_index_kbin(BASE_RAG_KBIN)
+            .expect("embedded kofu_rag_wiki_alpaca.kbin must be valid Kind=1 KBIN");
+        let muda_rag = load_muda_rag();
+        let mut combined_docs = Vec::with_capacity(wiki_alpaca.docs.len() + muda_rag.docs.len());
+        let mut combined_terms = wiki_alpaca.terms.clone();
+        let offset = wiki_alpaca.docs.len() as u32;
+
+        combined_docs.extend(wiki_alpaca.docs.iter().cloned());
+        for doc in &muda_rag.docs {
+            let mut shifted = doc.clone();
+            shifted.id += offset;
+            combined_docs.push(shifted);
+        }
+
+        for (term, entry) in &muda_rag.terms {
+            let target = combined_terms
+                .entry(term.clone())
+                .or_insert_with(|| RagTermEntry {
+                    df: 0,
+                    postings: Vec::new(),
+                });
+            for p in &entry.postings {
+                target.postings.push(RagPosting {
+                    doc_id: p.doc_id + offset,
+                    tf: p.tf,
+                });
+            }
+            target.df = target.postings.len() as u32;
+        }
+
+        let total_len: u64 = combined_docs.iter().map(|d| d.doc_len as u64).sum();
+        let avgdl = if combined_docs.is_empty() {
+            0.0
+        } else {
+            total_len as f32 / combined_docs.len() as f32
+        };
+
+        RagIndex {
+            docs: combined_docs,
+            avgdl,
+            terms: combined_terms,
+        }
     })
 }
 
@@ -753,6 +808,9 @@ pub fn retrieve_fused_context(
                 RagSourceKind::UserAttachment => {
                     format!("[Fuente adjunta: {}]\n{}", hit.citation, hit.text)
                 }
+                RagSourceKind::MudaRagEs => {
+                    format!("[Dataset RAG Muda-ES: {}]\n{}", hit.citation, hit.text)
+                }
             };
             let avail = max_chars.saturating_sub(used_chars);
             if avail < 100 {
@@ -771,6 +829,7 @@ pub fn retrieve_fused_context(
                 RagSourceKind::WikipediaEs => push_unique(&mut result.wiki_sources, &hit.citation),
                 RagSourceKind::AlpacaEs => result.alpaca_patterns_count += 1,
                 RagSourceKind::UserAttachment => push_unique(&mut result.user_sources, &hit.citation),
+                RagSourceKind::MudaRagEs => push_unique(&mut result.muda_rag_sources, &hit.citation),
             }
         }
     }

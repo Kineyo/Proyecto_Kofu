@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use kofu_core::{
-    clean_text, extract_json, load_dotenv_for_paths, prepend_library_paths, sanitize_filename,
-    strip_think_tags, write_xlsx, DownloadManager, GenerateOptions, KofuPaths,
-    LlamaServerConfig, LlamaServerManager, LlmClient, LlmConfig, OfficeBridge, OfficeFormat,
-    OfficeRequest, OfficeResponse, OfficeSnapshot, XlsxSnapshot,
+    clean_text, execute_cli, extract_json, load_dotenv_for_paths, parse_cli_args,
+    prepend_library_paths, sanitize_filename, strip_think_tags, write_xlsx, CliMode,
+    DownloadManager, GenerateOptions, KofuPaths, LlamaServerConfig, LlamaServerManager, LlmClient,
+    LlmConfig, OfficeBridge, OfficeFormat, OfficeRequest, OfficeResponse, OfficeSnapshot,
+    XlsxSnapshot,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -375,6 +376,29 @@ fn parse_xlsx_snapshot(payload: &Value) -> Result<XlsxSnapshot, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let cli_opts = match parse_cli_args(env::args().skip(1)) {
+        Ok(opts) => opts,
+        Err(err) => {
+            eprintln!("Error en argumentos CLI: {err}\nUsa --help para ver las opciones.");
+            std::process::exit(1);
+        }
+    };
+
+    match cli_opts.mode() {
+        CliMode::OnlyCli => {
+            let code = execute_cli(&cli_opts);
+            if code != std::process::ExitCode::SUCCESS {
+                std::process::exit(1);
+            }
+            return;
+        }
+        CliMode::HeadlessServer => {
+            run_headless_server(cli_opts.port, cli_opts.no_llama_server);
+            return;
+        }
+        CliMode::Gui => {}
+    }
+
     let paths = KofuPaths::resolve();
     let _ = paths.ensure_dirs();
     load_dotenv_for_paths(&paths);
@@ -484,4 +508,69 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Kofu Tauri application");
+}
+
+fn run_headless_server(port_override: Option<u16>, no_llama_server: bool) {
+    let paths = KofuPaths::resolve();
+    let _ = paths.ensure_dirs();
+    load_dotenv_for_paths(&paths);
+    prepend_library_paths(&paths.exec_dir);
+
+    let llama_mgr = LlamaServerManager::new(LlamaServerConfig::new(
+        paths.bin_dir.clone(),
+        paths.models_dir.clone(),
+    ));
+    let llama_state = llama_mgr.state();
+    let llm = Arc::new(LlmClient::with_llama_state(
+        LlmConfig::default(),
+        llama_state,
+    ));
+    let office = Arc::new(OfficeBridge::from_paths(&paths));
+    let llama_server = Arc::new(Mutex::new(llama_mgr));
+    let downloads = Arc::new(DownloadManager::new());
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+
+    if !no_llama_server {
+        let llama_bg = Arc::clone(&llama_server);
+        let llm_bg = Arc::clone(&llm);
+        thread::spawn(move || {
+            if let Ok(mut mgr) = llama_bg.lock() {
+                let _ = mgr.start();
+            }
+            llm_bg.invalidate_cache();
+        });
+    }
+
+    let signal_shutdown = Arc::clone(&shutdown_flag);
+    let bridge_ctx = BridgeContext {
+        paths,
+        llm,
+        office: Arc::clone(&office),
+        llama_server: Arc::clone(&llama_server),
+        downloads,
+        shutdown_flag: Arc::clone(&shutdown_flag),
+        on_shutdown: Some(Arc::new(move || {
+            signal_shutdown.store(true, Ordering::Release);
+        })),
+    };
+
+    let preferred_port = port_override.unwrap_or_else(|| {
+        env::var("KOFU_API_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(8000)
+    });
+    let bound_port = http_bridge::start_server(bridge_ctx, preferred_port);
+    println!(
+        "Kofu AI Headless Server activo en http://127.0.0.1:{bound_port} (sin ventana GUI)"
+    );
+
+    while !shutdown_flag.load(Ordering::Acquire) {
+        thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    office.shutdown_daemon();
+    if let Ok(mut mgr) = llama_server.lock() {
+        mgr.stop();
+    };
 }

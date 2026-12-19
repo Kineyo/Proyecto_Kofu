@@ -13,6 +13,75 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use thiserror::Error;
 
+/// Default chat model for CPU-only builds (`LiquidAI/LFM3-1.7B`).
+pub const CPU_CHAT_MODEL_ID: &str = "hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M";
+/// Default document-generation model (hot-swapped in when generating Word/PPTX).
+pub const DOC_MUDA_MODEL_ID: &str = "hf.co/shebxyd/gemma-3-270m-muda-rag-gguf";
+
+/// Role requested when resolving or hot-swapping local GGUF models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelRole {
+    Chat,
+    Document,
+}
+
+/// Returns `true` when Kofu is running in CPU-only mode:
+/// - compiled with `--features cpu-only`, OR
+/// - `KOFU_VARIANT=cpu` env var, OR
+/// - `VARIANT.txt` next to `exec_dir` containing `variant=cpu`.
+pub fn is_cpu_only_build(exec_dir: &Path) -> bool {
+    if cfg!(feature = "cpu-only") {
+        return true;
+    }
+    if env::var("KOFU_VARIANT")
+        .map(|v| v.trim().eq_ignore_ascii_case("cpu"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if let Ok(raw) = fs::read_to_string(exec_dir.join("VARIANT.txt")) {
+        if raw.lines().any(|l| l.trim().eq_ignore_ascii_case("variant=cpu")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Finds the best local `.gguf` file inside `models_dir` for the given [`ModelRole`].
+///
+/// - In CPU-only mode: prefers `lfm3` for [`ModelRole::Chat`] and `gemma-3-270m-muda` / `muda`
+///   for [`ModelRole::Document`].
+/// - Falls back to the first matching `.gguf` if the preferred role model is not yet downloaded.
+pub fn find_role_gguf(models_dir: &Path, role: ModelRole, cpu_only: bool) -> Option<PathBuf> {
+    let ggufs = list_ggufs_in_dir(models_dir);
+    if ggufs.is_empty() {
+        return None;
+    }
+    let name_of = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    match role {
+        ModelRole::Chat if cpu_only => ggufs
+            .iter()
+            .find(|p| name_of(p).contains("lfm3"))
+            .cloned()
+            .or_else(|| ggufs.into_iter().next()),
+        ModelRole::Document => ggufs
+            .iter()
+            .find(|p| {
+                let n = name_of(p);
+                n.contains("gemma-3-270m-muda") || n.contains("muda-rag")
+            })
+            .or_else(|| ggufs.iter().find(|p| name_of(p).contains("muda")))
+            .cloned()
+            .or_else(|| ggufs.into_iter().next()),
+        ModelRole::Chat => ggufs.into_iter().next(),
+    }
+}
+
 /// Errors raised while managing `llama-server`.
 #[derive(Debug, Error)]
 pub enum LlamaServerError {
@@ -105,7 +174,7 @@ impl LlamaServerConfig {
             models_dir,
             host: "127.0.0.1".to_string(),
             port: 11435,
-            ctx_size: 4096,
+            ctx_size: 8192,
             explicit_model: None,
         }
     }
@@ -187,7 +256,32 @@ impl LlamaServerManager {
                 return p.is_file().then_some(p);
             }
         }
-        self.list_local_ggufs().into_iter().next()
+        let ggufs = self.list_local_ggufs();
+        let cpu_only = self
+            .config
+            .bin_dir
+            .parent()
+            .map(is_cpu_only_build)
+            .unwrap_or(cfg!(feature = "cpu-only"));
+        if cpu_only {
+            if let Some(chat_gguf) = find_role_gguf(&self.config.models_dir, ModelRole::Chat, true)
+            {
+                return Some(chat_gguf);
+            }
+        }
+        if let Some(preferred) = ggufs.iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    lower.contains("gemma-3-270m-muda")
+                        || lower.contains("qwen3.5-4b-base-muda")
+                        || lower.contains("muda")
+                })
+        }) {
+            return Some(preferred.clone());
+        }
+        ggufs.into_iter().next()
     }
 
     /// Lists all `.gguf` files in `models_dir`, sorted deterministically.
@@ -227,7 +321,14 @@ impl LlamaServerManager {
         }
 
         let ctx_size = env_u32("KOFU_LLAMA_CTX").unwrap_or(self.config.ctx_size);
-        let ngl = env_i32("KOFU_LLAMA_NGL").unwrap_or(99);
+        let cpu_only = self
+            .config
+            .bin_dir
+            .parent()
+            .map(is_cpu_only_build)
+            .unwrap_or(cfg!(feature = "cpu-only"));
+        let default_ngl = if cpu_only { 0 } else { 99 };
+        let ngl = env_i32("KOFU_LLAMA_NGL").unwrap_or(default_ngl);
         let default_threads = (thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -291,6 +392,32 @@ impl LlamaServerManager {
         self.stop();
         self.config.explicit_model = Some(path.to_path_buf());
         self.start()
+    }
+
+    /// Hot-swaps `llama-server` to `path` only if it is not already serving that exact file.
+    pub fn ensure_model_loaded(&mut self, path: &Path) -> Result<bool, LlamaServerError> {
+        let target_name = path.file_name().map(|n| n.to_string_lossy().to_string());
+        if self.is_running() && target_name.is_some() && self.state.get_active_model() == target_name
+        {
+            return Ok(false);
+        }
+        self.switch_model(path)
+    }
+
+    /// Ensures the local `llama-server` is running the preferred model for `role`
+    /// (in CPU-only builds: `LFM3-1.7B` for chat, `gemma-3-270m-muda` for documents).
+    pub fn hot_swap_for_role(
+        &mut self,
+        role: ModelRole,
+        exec_dir: &Path,
+    ) -> Result<Option<String>, LlamaServerError> {
+        let cpu_only = is_cpu_only_build(exec_dir);
+        let Some(target) = find_role_gguf(&self.config.models_dir, role, cpu_only) else {
+            return Ok(self.state.get_active_model());
+        };
+        let label = target.file_name().map(|n| n.to_string_lossy().to_string());
+        let _ = self.ensure_model_loaded(&target)?;
+        Ok(label)
     }
 
     /// Polls until `llama-server` responds to `/health` or `/v1/models`, or until `timeout` expires.
@@ -515,4 +642,37 @@ fn env_usize(key: &str) -> Option<usize> {
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&v| v > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_find_role_gguf_cpu_only_chat_and_doc() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("kofu_role_gguf_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let lfm = dir.join("LFM3-1.7B-Q4_K_M.gguf");
+        let gemma = dir.join("gemma-3-270m-muda-rag-q8_0.gguf");
+        fs::write(&lfm, b"gguf").unwrap();
+        fs::write(&gemma, b"gguf").unwrap();
+
+        assert_eq!(find_role_gguf(&dir, ModelRole::Chat, true), Some(lfm.clone()));
+        assert_eq!(
+            find_role_gguf(&dir, ModelRole::Document, true),
+            Some(gemma.clone())
+        );
+
+        let variant_file = dir.join("VARIANT.txt");
+        fs::write(&variant_file, "artifact=kofu-linux-x64-cpu\nvariant=cpu\n").unwrap();
+        assert!(is_cpu_only_build(&dir));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentación y Modo Headless (README)
+    url: https://github.com/Kineyo/Proyecto_Kofu#readme
+    about: Consulta flags CLI, ejemplos para agentes y arquitectura de Kofu.

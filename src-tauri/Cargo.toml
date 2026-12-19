@@ -5,6 +5,10 @@ description = "Kofu AI native desktop shell (Tauri v2 + Rust core + minimal Pyth
 authors = ["Kofu AI"]
 edition = "2021"
 
+[features]
+default = []
+cpu-only = ["kofu-core/cpu-only"]
+
 [lib]
 name = "kofu_tauri_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

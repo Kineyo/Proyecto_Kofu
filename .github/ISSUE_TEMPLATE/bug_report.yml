@@ -1,0 +1,55 @@
+name: Reporte de Error (Bug)
+description: Reporta un fallo en la app Tauri, la TUI (--only-cli), el modo headless o la generación de documentos.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Modo de ejecución
+      options:
+        - GUI de escritorio (Tauri)
+        - CLI TUI (--only-cli)
+        - Headless / Agente (--headless / --agent)
+        - Instalador (.deb / .exe / .dmg / portable)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Sistema operativo y variante
+      options:
+        - Linux x64 (CPU)
+        - Linux x64 (GPU)
+        - Windows x64 (CPU)
+        - Windows x64 (GPU)
+        - macOS ARM64
+        - Google Colab
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Modelo activo (opcional)
+      placeholder: hf.co/shebxyd/gemma-3-270m-muda-rag-gguf (Q8_0)
+  - type: textarea
+    id: description
+    attributes:
+      label: Descripción del error
+      description: ¿Qué ocurrió y qué esperabas que ocurriera?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      placeholder: |
+        1. Ejecutar `./kofu-cli --agent --word --topic "..."`
+        2. Observar error en...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / salida de terminal (opcional)
+      render: shell

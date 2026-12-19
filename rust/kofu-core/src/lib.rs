@@ -13,6 +13,8 @@
 //! - [`office_bridge`]: Warm `--daemon` Python bridge for `.docx` / `.pptx` and native `.xlsx` routing
 
 pub mod binary_store;
+pub mod cli;
+pub mod doc_options;
 pub mod doc_pipeline;
 pub mod excel_engine;
 pub mod ffi;
@@ -25,17 +27,28 @@ pub mod office_snapshot;
 pub mod paths;
 pub mod rag_engine;
 pub mod style_guides;
+pub mod telemetry;
 pub mod text;
+pub mod tui;
 
 pub use binary_store::{
     decode_json_kbin, decode_kbin, decode_text_kbin, encode_json_kbin, encode_kbin,
     encode_text_kbin, BinaryStoreError, KBIN_HEADER_LEN, KBIN_KIND_JSON, KBIN_KIND_RAG_INDEX,
     KBIN_KIND_TEXT, KBIN_MAX_UNCOMPRESSED_BYTES,
 };
+pub use cli::{
+    build_document, execute_cli, parse_cli_args, print_cli_help, run_cli_from_env, CliMode, CliOptions,
+    RECOMMENDED_MODEL_ID, RECOMMENDED_MODEL_QUANT,
+};
 pub use doc_pipeline::{
-    generate_pptx_deck, generate_word_document, parse_markdown_to_docx_blocks, DocPipelineResult,
+    extract_tool_call, generate_pptx_deck, generate_word_document, is_muda_rag_model,
+    map_muda_docx_json_to_blocks, parse_markdown_to_docx_blocks, DocPipelineResult,
 };
 
+pub use doc_options::{style_options, style_template_hint, DocSize};
+pub use telemetry::{
+    estimate_tokens, memory_snapshot, record_turn, token_usage, MemorySnapshot, TokenUsageStats,
+};
 pub use excel_engine::{
     format_a1_ref, is_excel_formula, parse_a1_ref, read_xlsx, write_xlsx, ExcelEngineError,
 };
@@ -44,7 +57,8 @@ pub use file_ingest::{
     MAX_ZIP_ENTRIES, MAX_ZIP_UNCOMPRESSED_BYTES,
 };
 pub use llama_server::{
-    LlamaRuntimeState, LlamaServerConfig, LlamaServerError, LlamaServerManager,
+    find_role_gguf, is_cpu_only_build, LlamaRuntimeState, LlamaServerConfig, LlamaServerError,
+    LlamaServerManager, ModelRole, CPU_CHAT_MODEL_ID, DOC_MUDA_MODEL_ID,
 };
 pub use llm_client::{
     GenerateOptions, LlmClient, LlmConfig, LlmError, DEFAULT_LLAMA_SERVER_URL, DEFAULT_OLLAMA_URL,
@@ -64,9 +78,9 @@ pub use paths::{
     load_dotenv_for_paths, load_dotenv_from, prepend_library_paths, resolve_data_dir, KofuPaths,
 };
 pub use rag_engine::{
-    decode_rag_index_kbin, encode_rag_index_kbin, load_base_rag, retrieve_fused_context,
-    FusedRagContext, RagDoc, RagHit, RagIndex, RagPosting, RagSourceKind, RagTermEntry,
-    tokenize_es_en, BASE_RAG_KBIN,
+    decode_rag_index_kbin, encode_rag_index_kbin, load_base_rag, load_muda_rag,
+    retrieve_fused_context, FusedRagContext, RagDoc, RagHit, RagIndex, RagPosting, RagSourceKind,
+    RagTermEntry, tokenize_es_en, BASE_RAG_KBIN, MUDA_RAG_KBIN,
 };
 pub use style_guides::{
     detect_style_guide, find_style_guide_by_id, load_style_guides, StyleGuide, StyleSectionSpec,

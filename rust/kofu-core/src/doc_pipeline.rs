@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::llm_client::{GenerateOptions, LlmClient, LlmError};
 use crate::rag_engine::{load_base_rag, retrieve_fused_context, FusedRagContext, RagIndex};
 use crate::style_guides::{detect_style_guide, StyleGuide};
-use crate::text::strip_think_tags;
+use crate::text::{extract_json, strip_think_tags};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocPipelineResult {
@@ -872,6 +872,89 @@ fn count_words_in_blocks(blocks: &[Value]) -> usize {
     total
 }
 
+fn generate_json_streaming<F: FnMut(u8, &str)>(
+    llm: &LlmClient,
+    prompt: &str,
+    opts: &GenerateOptions,
+    cancel: Option<&AtomicBool>,
+    base_pct: u8,
+    label: &str,
+    on_progress: &mut F,
+) -> Result<Value, LlmError> {
+    let mut json_opts = opts.clone();
+    json_opts.json_mode = true;
+
+    let mut chunk_count = 0usize;
+    let mut last_emit = std::time::Instant::now();
+    let mut raw = llm.generate_stream(prompt, &json_opts, cancel, |_| {
+        chunk_count += 1;
+        if last_emit.elapsed().as_millis() >= 250 {
+            let bump = ((chunk_count / 25).min(6)) as u8;
+            on_progress(
+                base_pct.saturating_add(bump),
+                &format!("{label} ({chunk_count} fragmentos)…"),
+            );
+            last_emit = std::time::Instant::now();
+        }
+    })?;
+
+    let mut extracted = extract_json(&raw);
+    let mut last_err = match serde_json::from_str::<Value>(&extracted) {
+        Ok(val) => return Ok(val),
+        Err(e) => e,
+    };
+
+    check_cancelled(cancel)?;
+    on_progress(
+        base_pct.saturating_add(6),
+        &format!("Reparando JSON ({label})…"),
+    );
+    let mut repair_opts = json_opts;
+    repair_opts.temperature = 0.1;
+    let snippet: String = raw.chars().take(2400).collect();
+    let repair_prompt = format!(
+        "El siguiente texto no es JSON válido (error: {last_err}). \
+         Devuelve ÚNICAMENTE un objeto JSON válido sin markdown ni explicaciones.\n\n\
+         Salida previa:\n{snippet}"
+    );
+    raw = llm.generate_stream(&repair_prompt, &repair_opts, cancel, |_| {})?;
+    extracted = extract_json(&raw);
+    match serde_json::from_str::<Value>(&extracted) {
+        Ok(val) => Ok(val),
+        Err(e) => {
+            last_err = e;
+            Err(LlmError::UnexpectedResponse {
+                provider: "llm",
+                message: format!("invalid JSON output: {last_err}"),
+            })
+        }
+    }
+}
+
+fn prefetch_rag_contexts(
+    user_rag: Option<&RagIndex>,
+    base_rag: &RagIndex,
+    queries: &[String],
+    max_chars: usize,
+) -> Vec<FusedRagContext> {
+    if queries.len() <= 1 {
+        return queries
+            .iter()
+            .map(|q| retrieve_fused_context(user_rag, base_rag, q, max_chars, None))
+            .collect();
+    }
+    std::thread::scope(|s| {
+        let handles: Vec<_> = queries
+            .iter()
+            .map(|q| s.spawn(move || retrieve_fused_context(user_rag, base_rag, q, max_chars, None)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    })
+}
+
 /// Sequential multi-section Word document pipeline:
 /// Stage 1 (JSON Architect) -> Stage 2 (Sequential Section Writer + RAG + expansion retry)
 /// -> Stage 3 (Post-processor & Markdown->Blocks).
@@ -892,15 +975,37 @@ pub fn generate_word_document<F: FnMut(u8, &str)>(
     let user_rag = RagIndex::from_user_source_content(source_content);
 
     let mut all_rag_sources: Vec<String> = Vec::new();
-    let initial_rag = retrieve_fused_context(user_rag.as_ref(), base_rag, topic, 2200, Some(llm));
+    let initial_rag = retrieve_fused_context(user_rag.as_ref(), base_rag, topic, 1200, None);
     push_unique_sources(&mut all_rag_sources, &initial_rag);
 
-    // Stage 1: Architect (JSON schema strict)
+    let active_model = llm
+        .resolve_model(base_opts.model.as_deref())
+        .unwrap_or_default();
+    if is_muda_rag_model(&active_model) {
+        on_progress(22, "Ejecutando cerebro Muda-RAG (tool-calling + JSON APA7)...");
+        if let Some(muda_res) = try_generate_word_muda_rag(
+            llm,
+            topic,
+            style,
+            user_rag.as_ref(),
+            base_rag,
+            &initial_rag,
+            base_opts,
+            cancel,
+            &mut all_rag_sources,
+            &mut on_progress,
+        )? {
+            return Ok(muda_res);
+        }
+        on_progress(20, "Muda-RAG sin JSON completo; cambiando a Arquitecto JSON...");
+    }
+
+    // Stage 1: Architect (streaming JSON schema with live progress & single repair retry)
     check_cancelled(cancel)?;
     on_progress(20, "Diseñando arquitectura editorial y esquema de secciones...");
 
     let mut arch_opts = base_opts.clone();
-    arch_opts.num_predict = 600;
+    arch_opts.num_predict = 450;
     arch_opts.temperature = 0.3;
     arch_opts.disable_thinking = true;
     arch_opts.json_mode = true;
@@ -934,7 +1039,15 @@ pub fn generate_word_document<F: FnMut(u8, &str)>(
         }
     );
 
-    let outline = match llm.generate_json(&arch_prompt, &arch_opts) {
+    let outline = match generate_json_streaming(
+        llm,
+        &arch_prompt,
+        &arch_opts,
+        cancel,
+        20,
+        "Diseñando esquema JSON",
+        &mut on_progress,
+    ) {
         Ok(val) => parse_word_outline(&val, topic, style),
         Err(LlmError::UnexpectedResponse { .. }) => fallback_word_outline(topic, style, None),
         Err(err) => return Err(err),
@@ -977,6 +1090,19 @@ pub fn generate_word_document<F: FnMut(u8, &str)>(
         .collect::<Vec<_>>()
         .join("\n");
 
+    let sec_queries: Vec<String> = outline
+        .sections
+        .iter()
+        .map(|sec| {
+            if sec.rag_query.trim().is_empty() {
+                format!("{topic} {}", sec.title)
+            } else {
+                format!("{} {}", sec.rag_query, sec.title)
+            }
+        })
+        .collect();
+    let prefetched_rags = prefetch_rag_contexts(user_rag.as_ref(), base_rag, &sec_queries, 2400);
+
     let mut rolling_summaries: Vec<String> = Vec::with_capacity(total_sections);
     let mut rendered_sections: Vec<(String, String)> = Vec::with_capacity(total_sections);
 
@@ -993,13 +1119,8 @@ pub fn generate_word_document<F: FnMut(u8, &str)>(
             ),
         );
 
-        let sec_query = if sec.rag_query.trim().is_empty() {
-            format!("{topic} {}", sec.title)
-        } else {
-            format!("{} {}", sec.rag_query, sec.title)
-        };
-        let sec_rag = retrieve_fused_context(user_rag.as_ref(), base_rag, &sec_query, 2400, Some(llm));
-        push_unique_sources(&mut all_rag_sources, &sec_rag);
+        let sec_rag = &prefetched_rags[idx];
+        push_unique_sources(&mut all_rag_sources, sec_rag);
 
         let prior_context = if rolling_summaries.is_empty() {
             "Ninguna (esta es la primera sección).".to_string()
@@ -1145,6 +1266,355 @@ pub fn generate_word_document<F: FnMut(u8, &str)>(
     })
 }
 
+const MUDA_RAG_SYSTEM_PROMPT: &str = "MOTOR_DOCUMENTAL_MUDO_RAG_V1\n\
+REGLAS ESTRICTAS:\n\
+1. SILENCIO ABSOLUTO: No saludes, no te presentes, no expliques ni agregues texto conversacional antes o despues de tu salida. Prohibido usar bloques markdown (```).\n\
+2. SOLO RAG: Nunca inventes datos, cifras ni referencias. Antes de generar cualquier documento, consulta la base de datos usando exactamente:\n\
+<tool_call>\n\
+{\"name\": \"<herramienta>\", \"arguments\": {...}}\n\
+</tool_call>\n\
+Herramientas validas: rag_vector_search, rag_sql_query, rag_hybrid_search, rag_get_citation_metadata.\n\
+3. EVIDENCIA INSUFICIENTE: Si los resultados RAG son vacios o insuficientes tras investigar, responde unicamente:\n\
+{\"status\": \"insufficient_evidence\", \"missing_topics\": [...], \"suggested_queries\": [...], \"json_tags\": [...]}\n\
+4. SALIDA JSON-FIRST: Una vez obtenidos los datos en <tool_response>, responde unicamente con un objeto JSON valido que inicie con { y termine con }.\n\
+5. FORMATOS NATIVOS Y APA 7:\n\
+- Word (.docx): doc_type=\"docx\", json_tags, apa7_format (margenes 2.54 cm, interlineado 2.0, fuente APA7, sangria 1.27 cm), cover_page, abstract, sections (heading niveles 1-5, paragraph con citas APA7, blockquote, bullet_list, table APA7, figure), references_apa7 alfabeticas.";
+
+/// Returns `true` when `model_name` identifies the Muda-RAG specialized model.
+pub fn is_muda_rag_model(model_name: &str) -> bool {
+    model_name.to_ascii_lowercase().contains("muda")
+}
+
+/// Extracts `<tool_call>{"name": ..., "arguments": ...}</tool_call>` from model output.
+pub fn extract_tool_call(raw: &str) -> Option<(String, Value)> {
+    let start_tag = "<tool_call>";
+    let end_tag = "</tool_call>";
+    let start = raw.find(start_tag)? + start_tag.len();
+    let rest = &raw[start..];
+    let end = rest.find(end_tag).unwrap_or(rest.len());
+    let inner = extract_json(rest[..end].trim());
+    let val: Value = serde_json::from_str(&inner).ok()?;
+    let name = val.get("name").and_then(Value::as_str)?.trim().to_string();
+    let args = val.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    if name.is_empty() {
+        None
+    } else {
+        Some((name, args))
+    }
+}
+
+fn push_muda_element(blocks: &mut Vec<Value>, el: &Value) {
+    let el_type = el
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match el_type.as_str() {
+        "heading" => {
+            if let Some(text) = el.get("text").and_then(Value::as_str).map(str::trim) {
+                if !text.is_empty() {
+                    let level = el.get("level").and_then(Value::as_u64).unwrap_or(1).clamp(1, 5);
+                    blocks.push(json!({ "type": "heading", "level": level, "text": text }));
+                }
+            }
+        }
+        "paragraph" | "blockquote" => {
+            if let Some(text) = el.get("text").and_then(Value::as_str).map(str::trim) {
+                if !text.is_empty() {
+                    blocks.push(json!({ "type": "paragraph", "text": text }));
+                }
+            }
+        }
+        "bullet_list" | "bullets" | "list" => {
+            let items: Vec<String> = el
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !items.is_empty() {
+                blocks.push(json!({ "type": "bullets", "items": items }));
+            }
+        }
+        "table" => {
+            let headers: Vec<String> = el
+                .get("headers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rows: Vec<Vec<String>> = el
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_array)
+                        .map(|r| {
+                            r.iter()
+                                .map(|c| match c {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                                .collect()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !headers.is_empty() || !rows.is_empty() {
+                blocks.push(json!({ "type": "table", "headers": headers, "rows": rows }));
+            }
+        }
+        _ => {
+            if let Some(text) = el.get("text").and_then(Value::as_str).map(str::trim) {
+                if !text.is_empty() {
+                    blocks.push(json!({ "type": "paragraph", "text": text }));
+                }
+            }
+        }
+    }
+}
+
+/// Maps a `docx_apa7` JSON payload emitted by `MOTOR_DOCUMENTAL_MUDO_RAG_V1` into Kofu `.docx` blocks.
+pub fn map_muda_docx_json_to_blocks(
+    val: &Value,
+    fallback_topic: &str,
+    rag_sources: &[String],
+) -> Option<(String, String, Vec<Value>)> {
+    if val.get("status").and_then(Value::as_str) == Some("insufficient_evidence") {
+        return None;
+    }
+
+    let cover = val.get("cover_page");
+    let title = cover
+        .and_then(|c| c.get("title"))
+        .or_else(|| val.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_topic)
+        .to_string();
+    let subtitle = cover
+        .and_then(|c| c.get("subtitle"))
+        .or_else(|| val.get("subtitle"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+
+    let mut blocks: Vec<Value> = vec![json!({ "type": "document_title", "text": title })];
+    if !subtitle.is_empty() {
+        blocks.push(json!({ "type": "document_subtitle", "text": subtitle }));
+    }
+
+    let abs_text = val
+        .get("abstract")
+        .and_then(|a| a.as_str().or_else(|| a.get("text").and_then(Value::as_str)))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(abs) = abs_text {
+        blocks.push(json!({ "type": "heading", "level": 1, "text": "Resumen" }));
+        blocks.push(json!({ "type": "paragraph", "text": abs }));
+    }
+
+    if let Some(sections) = val.get("sections").and_then(Value::as_array) {
+        for sec in sections {
+            if sec.get("type").is_some() {
+                push_muda_element(&mut blocks, sec);
+            } else {
+                if let Some(heading) = sec
+                    .get("title")
+                    .or_else(|| sec.get("heading"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let lvl = sec.get("level").and_then(Value::as_u64).unwrap_or(1).clamp(1, 5);
+                    blocks.push(json!({ "type": "heading", "level": lvl, "text": heading }));
+                }
+                if let Some(text) = sec.get("text").and_then(Value::as_str).map(str::trim) {
+                    if !text.is_empty() {
+                        blocks.push(json!({ "type": "paragraph", "text": text }));
+                    }
+                }
+                if let Some(elems) = sec
+                    .get("elements")
+                    .or_else(|| sec.get("blocks"))
+                    .or_else(|| sec.get("content"))
+                    .and_then(Value::as_array)
+                {
+                    for el in elems {
+                        push_muda_element(&mut blocks, el);
+                    }
+                }
+            }
+        }
+    }
+
+    let refs: Vec<String> = val
+        .get("references_apa7")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| rag_sources.to_vec());
+
+    if !refs.is_empty() {
+        blocks.push(json!({ "type": "heading", "level": 1, "text": "Referencias" }));
+        blocks.push(json!({ "type": "bullets", "items": refs }));
+    }
+
+    let content_count = blocks
+        .iter()
+        .filter(|b| {
+            let t = b.get("type").and_then(Value::as_str).unwrap_or("");
+            t != "document_title" && t != "document_subtitle"
+        })
+        .count();
+
+    if content_count < 2 {
+        None
+    } else {
+        Some((title, subtitle, blocks))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_generate_word_muda_rag<F: FnMut(u8, &str)>(
+    llm: &LlmClient,
+    topic: &str,
+    style: &StyleGuide,
+    user_rag: Option<&RagIndex>,
+    base_rag: &RagIndex,
+    initial_rag: &FusedRagContext,
+    base_opts: &GenerateOptions,
+    cancel: Option<&AtomicBool>,
+    all_rag_sources: &mut Vec<String>,
+    on_progress: &mut F,
+) -> Result<Option<DocPipelineResult>, LlmError> {
+    let mut opts = base_opts.clone();
+    opts.temperature = 0.1;
+    opts.top_p = Some(0.9);
+    opts.num_predict = opts.num_predict.max(1800);
+    opts.disable_thinking = true;
+    opts.system_prompt = Some(MUDA_RAG_SYSTEM_PROMPT.to_string());
+
+    let mut prompt = format!(
+        "Genera un documento Word (.docx) en formato APA 7 sobre el tema:\n{topic}\n\n\
+         Estilo objetivo: {} ({}).\n\
+         Consulta primero las fuentes RAG mediante <tool_call> y luego responde únicamente con el JSON `docx_apa7` completo.",
+        style.label, style.id
+    );
+
+    for turn in 0..3 {
+        check_cancelled(cancel)?;
+        let mut chunks = 0usize;
+        let mut last_emit = std::time::Instant::now();
+        let base_turn_pct = 22 + ((turn as u8) * 18);
+        let raw = llm.generate_stream(&prompt, &opts, cancel, |_| {
+            chunks += 1;
+            if last_emit.elapsed().as_millis() >= 250 {
+                let bump = ((chunks / 40).min(12)) as u8;
+                on_progress(
+                    base_turn_pct.saturating_add(bump),
+                    &format!("Muda-RAG generando ({chunks} fragmentos)…"),
+                );
+                last_emit = std::time::Instant::now();
+            }
+        })?;
+        let cleaned = strip_think_tags(&raw);
+
+        if let Some((tool_name, args)) = extract_tool_call(&cleaned) {
+            let pct = 35 + ((turn as u8) * 18);
+            on_progress(pct, &format!("Consultando RAG local ({tool_name})..."));
+
+            let query = args
+                .get("query")
+                .or_else(|| args.get("semantic_query"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| topic.to_string());
+
+            let fused = retrieve_fused_context(user_rag, base_rag, &query, 2000, None);
+            push_unique_sources(all_rag_sources, &fused);
+
+            let evidence = if !fused.context_block.is_empty() {
+                fused.context_block
+            } else if !initial_rag.context_block.is_empty() {
+                initial_rag.context_block.clone()
+            } else {
+                "Sin resultados en la base RAG local; desarrolla el documento con rigor académico general evitando inventar cifras o DOIs.".to_string()
+            };
+
+            let tool_resp = json!({
+                "tool": tool_name,
+                "sources": all_rag_sources,
+                "context": evidence,
+            });
+            prompt.push_str(&format!(
+                "\n\n<tool_call>\n{}\n</tool_call>\n<tool_response>\n{}\n</tool_response>\n\
+                 Ahora genera únicamente el objeto JSON `docx_apa7` completo.",
+                serde_json::to_string(&json!({ "name": tool_name, "arguments": args }))
+                    .unwrap_or_default(),
+                serde_json::to_string(&tool_resp).unwrap_or_default()
+            ));
+            continue;
+        }
+
+        let candidate = extract_json(&cleaned);
+        if let Ok(val) = serde_json::from_str::<Value>(&candidate) {
+            if let Some((title, subtitle, blocks)) =
+                map_muda_docx_json_to_blocks(&val, topic, all_rag_sources)
+            {
+                on_progress(92, "Mapeando documento APA7 a bloques Word...");
+                let word_count = count_words_in_blocks(&blocks);
+                let section_count = blocks
+                    .iter()
+                    .filter(|b| {
+                        b.get("type").and_then(Value::as_str) == Some("heading")
+                            && b.get("level").and_then(Value::as_u64) == Some(1)
+                    })
+                    .count();
+                return Ok(Some(DocPipelineResult {
+                    payload_value: json!({
+                        "content": blocks,
+                        "title": title,
+                        "subtitle": subtitle,
+                        "style_id": style.id,
+                        "rag_sources": all_rag_sources,
+                    }),
+                    title,
+                    subtitle,
+                    word_count,
+                    section_count,
+                    rag_sources: all_rag_sources.clone(),
+                    style_id: style.id.clone(),
+                }));
+            }
+        }
+        break;
+    }
+
+    Ok(None)
+}
+
 /// Sequential PowerPoint deck pipeline:
 /// Stage 1 (Deck Architect JSON: cover + 6..8 slides) ->
 /// Stage 2 (Sequential slide writer: 4..6 bullets <= 65 chars + 90..150 word speaker notes).
@@ -1165,14 +1635,14 @@ pub fn generate_pptx_deck<F: FnMut(u8, &str)>(
     let user_rag = RagIndex::from_user_source_content(source_content);
 
     let mut all_rag_sources: Vec<String> = Vec::new();
-    let initial_rag = retrieve_fused_context(user_rag.as_ref(), base_rag, topic, 1800, Some(llm));
+    let initial_rag = retrieve_fused_context(user_rag.as_ref(), base_rag, topic, 1100, None);
     push_unique_sources(&mut all_rag_sources, &initial_rag);
 
     check_cancelled(cancel)?;
     on_progress(22, "Planificando arquitectura de diapositivas...");
 
     let mut arch_opts = base_opts.clone();
-    arch_opts.num_predict = 600;
+    arch_opts.num_predict = 450;
     arch_opts.temperature = 0.3;
     arch_opts.disable_thinking = true;
     arch_opts.json_mode = true;
@@ -1195,7 +1665,15 @@ pub fn generate_pptx_deck<F: FnMut(u8, &str)>(
         }
     );
 
-    let outline = match llm.generate_json(&arch_prompt, &arch_opts) {
+    let outline = match generate_json_streaming(
+        llm,
+        &arch_prompt,
+        &arch_opts,
+        cancel,
+        22,
+        "Planificando diapositivas",
+        &mut on_progress,
+    ) {
         Ok(val) => parse_deck_outline(&val, topic, style),
         Err(LlmError::UnexpectedResponse { .. }) => fallback_deck_outline(topic, style, None),
         Err(err) => return Err(err),
@@ -1246,6 +1724,20 @@ pub fn generate_pptx_deck<F: FnMut(u8, &str)>(
     let mut rolling_slide_summaries: Vec<String> = Vec::with_capacity(total_slides);
     let mut total_words = count_words(&outline.title) + count_words(&outline.subtitle);
 
+    let slide_queries: Vec<String> = outline
+        .slides
+        .iter()
+        .map(|sp| {
+            if sp.rag_query.trim().is_empty() {
+                format!("{topic} {}", sp.title)
+            } else {
+                format!("{} {}", sp.rag_query, sp.title)
+            }
+        })
+        .collect();
+    let prefetched_slide_rags =
+        prefetch_rag_contexts(user_rag.as_ref(), base_rag, &slide_queries, 1600);
+
     for (idx, sp) in outline.slides.iter().enumerate() {
         check_cancelled(cancel)?;
         let pct = 30 + (((idx * 58) / total_slides.max(1)) as u8);
@@ -1259,14 +1751,8 @@ pub fn generate_pptx_deck<F: FnMut(u8, &str)>(
             ),
         );
 
-        let slide_query = if sp.rag_query.trim().is_empty() {
-            format!("{topic} {}", sp.title)
-        } else {
-            format!("{} {}", sp.rag_query, sp.title)
-        };
-        let slide_rag =
-            retrieve_fused_context(user_rag.as_ref(), base_rag, &slide_query, 1600, Some(llm));
-        push_unique_sources(&mut all_rag_sources, &slide_rag);
+        let slide_rag = &prefetched_slide_rags[idx];
+        push_unique_sources(&mut all_rag_sources, slide_rag);
 
         let prior = if rolling_slide_summaries.is_empty() {
             "Ninguna (primera diapositiva de contenido).".to_string()

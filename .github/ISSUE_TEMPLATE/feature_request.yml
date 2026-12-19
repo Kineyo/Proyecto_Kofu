@@ -1,0 +1,29 @@
+name: Solicitud de Funcionalidad
+description: Propón una mejora para Kofu AI (GUI, TUI, modo headless/agentes, modelos o formatos).
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options:
+        - Frontend Tauri (web/)
+        - CLI / TUI (--only-cli)
+        - Modo Headless / Agentes (--headless / --agent)
+        - Motor RAG / Modelos / llama-server
+        - Generación Office (.docx / .pptx / .xlsx)
+        - Empaquetado / CI/CD
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: ¿Qué problema resuelve o qué mejora aporta?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta de implementación o ejemplo de uso (opcional)
+      placeholder: "Ej.: kofu-cli --agent --word --topic ..."

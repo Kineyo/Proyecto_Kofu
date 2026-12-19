@@ -75,7 +75,13 @@ jobs:
 
       - name: Build Native Tauri v2 Desktop App
         run: |
-          cargo build --release --manifest-path src-tauri/Cargo.toml
+          if [ "${{ matrix.variant }}" = "cpu" ]; then
+            cargo build --release --manifest-path rust/kofu-core/Cargo.toml --features cpu-only
+            cargo build --release --manifest-path src-tauri/Cargo.toml --features cpu-only
+          else
+            cargo build --release --manifest-path rust/kofu-core/Cargo.toml
+            cargo build --release --manifest-path src-tauri/Cargo.toml
+          fi
 
       - name: Build minimal Python Office sidecar (docx/pptx only)
         run: |
@@ -90,6 +96,8 @@ jobs:
           chmod +x dist/kofu/kofu
           cp rust/target/release/kofu-launcher dist/kofu/kofu-launcher
           chmod +x dist/kofu/kofu-launcher
+          cp rust/target/release/kofu-cli dist/kofu/kofu-cli
+          chmod +x dist/kofu/kofu-cli
           cp -a dist/kofu-office-worker/. dist/kofu/office-worker/
           chmod +x dist/kofu/office-worker/kofu-office-worker
           cp -a templates dist/kofu/templates
@@ -102,6 +110,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist\kofu\office-worker | Out-Null
           Copy-Item src-tauri\target\release\kofu-tauri.exe dist\kofu\kofu.exe
           Copy-Item rust\target\release\kofu-launcher.exe dist\kofu\kofu-launcher.exe
+          Copy-Item rust\target\release\kofu-cli.exe dist\kofu\kofu-cli.exe
           Copy-Item -Recurse -Force dist\kofu-office-worker\* dist\kofu\office-worker\
           Copy-Item -Recurse -Force templates dist\kofu\templates
 
@@ -304,14 +313,30 @@ jobs:
                    "$PKG_DIR/usr/share/icons/hicolor/scalable/apps"
 
           cp -a dist/kofu/. "$PKG_DIR/opt/kofu/"
-          chmod +x "$PKG_DIR/opt/kofu/kofu" "$PKG_DIR/opt/kofu/kofu-launcher"
+          chmod +x "$PKG_DIR/opt/kofu/kofu" "$PKG_DIR/opt/kofu/kofu-launcher" "$PKG_DIR/opt/kofu/kofu-cli"
           cp web/favicon.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/kofu.svg"
 
+          mkdir -p "$PKG_DIR/etc/profile.d"
+          cat > "$PKG_DIR/etc/profile.d/kofu.sh" << 'PROFILESH'
+          # Kofu AI — acceso rápido desde terminal bash
+          case ":$PATH:" in
+            *:/usr/local/bin:*) ;;
+            *) export PATH="/usr/local/bin:$PATH" ;;
+          esac
+          PROFILESH
+          chmod 644 "$PKG_DIR/etc/profile.d/kofu.sh"
+
           cat > "$PKG_DIR/usr/local/bin/kofu" << 'SH'
-          #!/bin/sh
-          exec /opt/kofu/kofu-launcher "$@"
+          #!/bin/bash
+          exec /opt/kofu/kofu-cli --only-cli "$@"
           SH
           chmod 755 "$PKG_DIR/usr/local/bin/kofu"
+
+          cat > "$PKG_DIR/usr/local/bin/kofu-gui" << 'SH'
+          #!/bin/bash
+          exec /opt/kofu/kofu-launcher "$@"
+          SH
+          chmod 755 "$PKG_DIR/usr/local/bin/kofu-gui"
 
           cat > "$PKG_DIR/usr/share/applications/kofu.desktop" << 'DESKTOP'
           [Desktop Entry]
@@ -338,9 +363,9 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: amd64
-          Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+          Depends: libwebkit2gtk-4.1-0, libgtk-3-0, bash
           Maintainer: Kineyo
-          Description: Kofu AI — App nativa Tauri + Rust + llama.cpp y ofimatica offline
+          Description: Kofu AI — App nativa Tauri + Rust + llama.cpp, CLI TUI y ofimatica offline
           CONTROL
 
           cat > "$PKG_DIR/DEBIAN/postinst" << 'POSTINST'
@@ -351,6 +376,28 @@ jobs:
           fi
           if command -v gtk-update-icon-cache >/dev/null 2>&1; then
             gtk-update-icon-cache -q /usr/share/icons/hicolor || true
+          fi
+
+          # Asegurar comando `kofu` (CLI) disponible en bash para todos los usuarios
+          ln -sf /usr/local/bin/kofu /usr/bin/kofu || true
+          if [ -f /etc/bash.bashrc ] && ! grep -q "Kofu AI CLI" /etc/bash.bashrc; then
+            cat >> /etc/bash.bashrc << 'BASHRC'
+
+          # Kofu AI CLI
+          [ -r /etc/profile.d/kofu.sh ] && . /etc/profile.d/kofu.sh
+          BASHRC
+          fi
+
+          # Descarga opcional de modelos recomendados (no bloquea instalación offline)
+          if [ "${KOFU_SKIP_MODEL_DOWNLOAD:-0}" != "1" ] && [ -x /opt/kofu/kofu-cli ]; then
+            if ! ls /opt/kofu/models/*muda*.gguf >/dev/null 2>&1; then
+              /opt/kofu/kofu-cli --download hf.co/shebxyd/gemma-3-270m-muda-rag-gguf || true
+            fi
+            if grep -qi '^variant=cpu$' /opt/kofu/VARIANT.txt 2>/dev/null; then
+              if ! ls /opt/kofu/models/*lfm3*.gguf >/dev/null 2>&1; then
+                /opt/kofu/kofu-cli --download hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M || true
+              fi
+            fi
           fi
           POSTINST
           chmod 755 "$PKG_DIR/DEBIAN/postinst"

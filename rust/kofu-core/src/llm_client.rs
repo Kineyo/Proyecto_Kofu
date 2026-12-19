@@ -135,6 +135,19 @@ impl Default for LlmConfig {
     }
 }
 
+fn record_usage(prompt: &str, opts: &GenerateOptions, output: &str, started: Instant) {
+    let sys_tokens = opts
+        .system_prompt
+        .as_deref()
+        .map(crate::telemetry::estimate_tokens)
+        .unwrap_or(0);
+    crate::telemetry::record_turn(
+        crate::telemetry::estimate_tokens(prompt) + sys_tokens,
+        crate::telemetry::estimate_tokens(output),
+        started.elapsed().as_millis() as u64,
+    );
+}
+
 /// Parameters for text or JSON generation.
 #[derive(Debug, Clone)]
 pub struct GenerateOptions {
@@ -337,11 +350,16 @@ impl LlmClient {
     /// Generates a complete response (non-streaming).
     pub fn generate(&self, prompt: &str, opts: &GenerateOptions) -> Result<String, LlmError> {
         let model = self.resolve_model(opts.model.as_deref())?;
-        if self.should_use_llama(&model) {
+        let started = Instant::now();
+        let result = if self.should_use_llama(&model) {
             self.generate_llama_server(prompt, &model, opts, None, None::<fn(&str)>)
         } else {
             self.generate_ollama(prompt, &model, opts, None, None::<fn(&str)>)
+        };
+        if let Ok(ref text) = result {
+            record_usage(prompt, opts, text, started);
         }
+        result
     }
 
     /// Generates a streaming response, invoking `on_chunk` for each token piece.
@@ -356,11 +374,16 @@ impl LlmClient {
             return Err(LlmError::Cancelled);
         }
         let model = self.resolve_model(opts.model.as_deref())?;
-        if self.should_use_llama(&model) {
+        let started = Instant::now();
+        let result = if self.should_use_llama(&model) {
             self.generate_llama_server(prompt, &model, opts, cancel, Some(on_chunk))
         } else {
             self.generate_ollama(prompt, &model, opts, cancel, Some(on_chunk))
+        };
+        if let Ok(ref text) = result {
+            record_usage(prompt, opts, text, started);
         }
+        result
     }
 
     /// Generates a JSON response, extracts balanced JSON, and parses it into [`serde_json::Value`],
@@ -665,6 +688,7 @@ impl LlmClient {
                 }
                 if let Some(piece) = data
                     .pointer("/choices/0/delta/content")
+                    .or_else(|| data.pointer("/choices/0/message/content"))
                     .and_then(Value::as_str)
                 {
                     if !piece.is_empty() {

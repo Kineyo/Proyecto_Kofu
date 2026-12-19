@@ -92,6 +92,13 @@ pub fn detect_style_guide(
             .unwrap_or(&guides[0])
     };
 
+    // 0. Explicit override from the UI/CLI selector (`style:<id>`).
+    if let Some(id) = tpl_low.strip_prefix("style:") {
+        if let Some(g) = find_style_guide_by_id(id.trim()) {
+            return g;
+        }
+    }
+
     if is_pptx {
         if contains_any(
             &tpl_low,

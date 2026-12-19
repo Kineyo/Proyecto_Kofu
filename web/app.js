@@ -27,7 +27,7 @@ const VALID_ENGINES = new Set(["kofu", "ollama"]);
 
 const DEFAULT_PARAMS = {
   engine: "kofu",
-  model: "qwen2.5:7b",
+  model: "hf.co/shebxyd/gemma-3-270m-muda-rag-gguf",
   endpoint: "http://127.0.0.1:11434",
   systemPrompt:
     "Eres Kofu AI, un redactor académico y asistente ofimático profesional. Generas contenidos exhaustivos, estructurados y con excelente sintaxis en español.",
@@ -37,13 +37,47 @@ const DEFAULT_PARAMS = {
   topP: 0.9,
   topK: 40,
   repeatPenalty: 1.1,
-  numCtx: 4096
+  numCtx: 8192
 };
 
 /* ==========================================================================
    CATÁLOGO INTEGRADO DE FALLBACK (Sincronizado con GET /models/catalog)
    ========================================================================== */
 const BUILTIN_MODEL_CATALOG = [
+  {
+    id: "hf.co/shebxyd/gemma-3-270m-muda-rag-gguf",
+    name: "shebxyd/gemma-3-270m-muda-rag-gguf",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "⭐ RECOMENDADO · CEREBRO KOFU",
+    size_label: "GGUF · Q8_0 (300 MB)",
+    context_window: 8192,
+    recommended_for: ["word", "ppt", "excel", "chat"],
+    command: "ollama run hf.co/shebxyd/gemma-3-270m-muda-rag-gguf:Q8_0",
+    url: "https://huggingface.co/shebxyd/gemma-3-270m-muda-rag-gguf",
+    gguf_repo: "shebxyd/gemma-3-270m-muda-rag-gguf",
+    gguf_quant: "Q8_0",
+    description: "Modelo ultra ligero Gemma 3 270M entrenado para RAG mudo en español/inglés con extracción directa sin muletillas y abstención NO_DATA, cuantizado en Q8_0 de máxima calidad.",
+    selectable: true,
+    featured: true
+  },
+  {
+    id: "hf.co/shebxyd/Qwen3.5-4B-Base-Muda-RAG-Docs-GGUF",
+    name: "shebxyd/Qwen3.5-4B-Base-Muda-RAG-Docs-GGUF",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "CEREBRO DOCUMENTAL 4B",
+    size_label: "GGUF · Q4_K_M (2.55 GB)",
+    context_window: 8192,
+    recommended_for: ["word", "ppt", "excel", "chat"],
+    command: "ollama run hf.co/shebxyd/Qwen3.5-4B-Base-Muda-RAG-Docs-GGUF:Q4_K_M",
+    url: "https://huggingface.co/shebxyd/Qwen3.5-4B-Base-Muda-RAG-Docs-GGUF",
+    gguf_repo: "shebxyd/Qwen3.5-4B-Base-Muda-RAG-Docs-GGUF",
+    gguf_quant: "Q4_K_M",
+    description: "Cerebro documental silencioso (MOTOR_DOCUMENTAL_MUDO_RAG_V1) entrenado para RAG con tool-calling, JSON-first y formato APA 7 nativo para Word, PowerPoint y Excel.",
+    selectable: true,
+    featured: true
+  },
   {
     id: "hf.co/shebxyd/kofu-gemma4-edge",
     name: "shebxyd/kofu-gemma4-edge",
@@ -624,6 +658,21 @@ const BUILTIN_HUB_RESOURCES = [
     primary: true
   },
   {
+    id: "hf-shebxyd-muda-rag-synthetic-es",
+    name: "Dataset RAG: shebxyd/muda-rag-synthetic-es",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "DATASET RAG · 2,500 EJEMPLOS",
+    size_label: "JSONL · 3.03 MB",
+    command: "",
+    url: "https://huggingface.co/datasets/shebxyd/muda-rag-synthetic-es",
+    link_label: "Abrir dataset en Hugging Face ↗",
+    description: "Dataset sintético en español para RAG mudo (direct, distractor, json_extract, abstain) integrado en el motor RAG nativo de Kofu.",
+    selectable: false,
+    featured: true,
+    primary: false
+  },
+  {
     id: "hf-qwen25-7b",
     name: "Qwen2.5-7B-Instruct",
     family: "Qwen 2.5",
@@ -652,6 +701,21 @@ const BUILTIN_HUB_RESOURCES = [
     selectable: false,
     featured: true,
     primary: true
+  },
+  {
+    id: "hf-shebxyd-muda-rag-synthetic-es",
+    name: "Dataset RAG: shebxyd/muda-rag-synthetic-es",
+    family: "shebxyd Edge",
+    tab: "shebxyd",
+    badge: "DATASET RAG · 2,500 EJEMPLOS",
+    size_label: "JSONL · 3.03 MB",
+    command: "",
+    url: "https://huggingface.co/datasets/shebxyd/muda-rag-synthetic-es",
+    link_label: "Abrir dataset en Hugging Face ↗",
+    description: "Dataset sintético en español para RAG mudo (direct, distractor, json_extract, abstain) integrado en el motor RAG nativo de Kofu.",
+    selectable: false,
+    featured: true,
+    primary: false
   },
   {
     id: "hf-gemma3-collection",
@@ -1318,6 +1382,11 @@ function bindEvents() {
   });
 
   dom.modelSelect.addEventListener("change", (e) => {
+    if (e.target.value === "__open_catalog__") {
+      e.target.value = state.params.model || "";
+      openModelsHub();
+      return;
+    }
     state.params.model = e.target.value;
     saveStateToStorage();
   });
@@ -2138,6 +2207,8 @@ async function handleOfficeGeneration(docType, topic, template, sourceContent, c
     topic: cleanTopic,
     filename,
     template: template || undefined,
+    doc_size: document.getElementById("doc-size-select")?.value || "standard",
+    writing_style: document.getElementById("writing-style-select")?.value || "auto",
     style: isWord ? "professional" : undefined,
     theme: isWord || isExcel ? undefined : "professional",
     modo: state.params.mode || "local",
@@ -2811,10 +2882,9 @@ function getCatalogGroupLabel(entry) {
 function populateModelDropdown(installedModels = [], persist = true) {
   if (!dom.modelSelect) return;
   const installed = Array.isArray(installedModels) ? installedModels : [];
-  const catalogEntries = getSelectableCatalogModels();
   const prevModel = state.params.model;
 
-  const signature = `${installed.join("\u0000")}||${catalogEntries.map((e) => e.id).join("\u0000")}||${prevModel}`;
+  const signature = `installed-only||${installed.join("\u0000")}||${prevModel}`;
   if (signature === state.lastDropdownSignature && dom.modelSelect.options.length > 0) {
     return;
   }
@@ -2824,20 +2894,20 @@ function populateModelDropdown(installedModels = [], persist = true) {
 
   const seenLower = new Set();
   const seenNorm = new Set();
-
   if (installed.length > 0) {
     const localGroup = document.createElement("optgroup");
-    localGroup.label = "Instalados en Ollama (Local)";
+    localGroup.label = "Modelos descargados";
     installed.forEach((m) => {
       const lower = String(m || "").trim().toLowerCase();
-      if (!lower || seenLower.has(lower)) return;
+      const norm = normalizeModelTag(lower);
+      if (!lower || seenLower.has(lower) || seenNorm.has(norm)) return;
       seenLower.add(lower);
-      seenNorm.add(normalizeModelTag(lower));
+      seenNorm.add(norm);
 
       const opt = document.createElement("option");
       opt.value = m;
       if (lower.includes("shebxyd") || lower.includes("kofu") || lower.includes("aura") || lower.includes("kaze")) {
-        opt.textContent = `✓ ✦ ${m} (shebxyd)`;
+        opt.textContent = `✓ ✦ ${m}`;
       } else if (lower.includes("qwen")) {
         opt.textContent = `✓ ⭐ ${m}`;
       } else {
@@ -2848,50 +2918,28 @@ function populateModelDropdown(installedModels = [], persist = true) {
     if (localGroup.children.length > 0) {
       dom.modelSelect.appendChild(localGroup);
     }
+  } else {
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.disabled = true;
+    emptyOpt.textContent = "Sin modelos descargados";
+    dom.modelSelect.appendChild(emptyOpt);
   }
 
-  const grouped = new Map();
-  const groupOrder = [
-    "Familia Qwen 2.5",
-    "Qwen 3 & Razonamiento",
-    "Modelos Edge & shebxyd",
-    "Gemma 3 / Phi-4 / Llama / Mistral"
-  ];
-  groupOrder.forEach((label) => grouped.set(label, []));
+  const dlOpt = document.createElement("option");
+  dlOpt.value = "__open_catalog__";
+  dlOpt.textContent = "↓ Descargar otro modelo…";
+  dom.modelSelect.appendChild(dlOpt);
 
-  catalogEntries.forEach((entry) => {
-    const lower = entry.id.toLowerCase();
-    const norm = normalizeModelTag(lower);
-    if (seenLower.has(lower) || seenNorm.has(norm)) return;
-    seenLower.add(lower);
-    seenNorm.add(norm);
-
-    const groupLabel = getCatalogGroupLabel(entry);
-    if (!grouped.has(groupLabel)) grouped.set(groupLabel, []);
-    grouped.get(groupLabel).push(entry);
-  });
-
-  grouped.forEach((entries, label) => {
-    if (!entries || entries.length === 0) return;
-    const grp = document.createElement("optgroup");
-    grp.label = label;
-    entries.forEach((entry) => {
-      const opt = document.createElement("option");
-      opt.value = entry.id;
-      opt.textContent = entry.name && entry.name !== entry.id
-        ? `${entry.id} (${entry.name.replace(/\s*\([^)]*\)\s*$/, "")})`
-        : entry.id;
-      grp.appendChild(opt);
-    });
-    dom.modelSelect.appendChild(grp);
-  });
-
-  if (!state.params.model) {
-    state.params.model = findPreferredModel(installed);
+  if (installed.length > 0) {
+    if (!state.params.model || !isModelInstalled(state.params.model, installed)) {
+      state.params.model = findPreferredModel(installed);
+    }
+    dom.modelSelect.value = state.params.model;
+  } else {
+    dom.modelSelect.value = "";
   }
-  ensureModelOptionExists(state.params.model);
-  dom.modelSelect.value = state.params.model;
-  state.lastDropdownSignature = `${installed.join("\u0000")}||${catalogEntries.map((e) => e.id).join("\u0000")}||${state.params.model}`;
+  state.lastDropdownSignature = `installed-only||${installed.join("\u0000")}||${state.params.model}`;
 
   if (persist || state.params.model !== prevModel) {
     saveStateToStorage();
@@ -3232,14 +3280,26 @@ function buildModelOrResourceCardHtml(entry, installedList) {
     : "";
 
   let downloadBtnHtml = "";
+  let progressBarHtml = "";
   if (isDownloadable && !isInstalled) {
     const activeDl = state.activeDownloads?.[entry.id];
-    if (activeDl && (activeDl.state === "queued" || activeDl.state === "downloading")) {
-      const pct = Math.max(0, Math.min(100, Math.round(Number(activeDl.progress_pct || 0))));
+    const isActiveDl = activeDl && (activeDl.state === "queued" || activeDl.state === "downloading");
+    const pct = isActiveDl ? Math.max(0, Math.min(100, Math.round(Number(activeDl.progress_pct || 0)))) : 0;
+    if (isActiveDl) {
       downloadBtnHtml = `<button type="button" class="btn-download-model model-link-btn" data-model="${escapeHtml(entry.id)}" data-downloading="true">Cancelar (${pct}%)</button>`;
     } else {
       downloadBtnHtml = `<button type="button" class="btn-download-model model-link-btn" data-model="${escapeHtml(entry.id)}">Descargar</button>`;
     }
+    progressBarHtml = `
+      <div class="model-dl-progress-wrap ${isActiveDl ? "" : "hidden"}" data-dl-progress="${escapeHtml(entry.id)}">
+        <div class="model-dl-progress-head">
+          <span>Descargando…</span>
+          <span class="model-dl-pct">${pct}%</span>
+        </div>
+        <div class="usage-bar-track">
+          <div class="usage-bar-fill fill-cyan" style="width: ${pct}%"></div>
+        </div>
+      </div>`;
   }
 
   const safeUrl = isSafeUrl(entry.url) ? entry.url : "";
@@ -3264,6 +3324,7 @@ function buildModelOrResourceCardHtml(entry, installedList) {
       <p class="model-card-desc">${escapeHtml(entry.description || "")}</p>
       ${metaPillsHtml}
       ${cmdHtml}
+      ${progressBarHtml}
       <div class="model-card-actions">
         ${useModelBtnHtml}
         ${downloadBtnHtml}
@@ -3409,17 +3470,46 @@ function renderModelsHub() {
   }
 }
 
-function setModelDownloadButtonsState(modelId, downloading, label) {
-  if (!dom.modelsModal) return;
-  dom.modelsModal.querySelectorAll(".btn-download-model").forEach((btn) => {
-    if (btn.getAttribute("data-model") !== modelId) return;
+function setModelDownloadButtonsState(modelId, downloading, label, pctOverride = null) {
+  const pctMatch = typeof label === "string" ? label.match(/(\d+)\s*%/) : null;
+  const pct = pctOverride != null
+    ? Math.max(0, Math.min(100, Math.round(Number(pctOverride))))
+    : pctMatch
+      ? Math.max(0, Math.min(100, parseInt(pctMatch[1], 10)))
+      : 0;
+
+  if (dom.modelsModal) {
+    dom.modelsModal.querySelectorAll(".btn-download-model").forEach((btn) => {
+      if (btn.getAttribute("data-model") !== modelId) return;
+      if (downloading) {
+        btn.setAttribute("data-downloading", "true");
+      } else {
+        btn.removeAttribute("data-downloading");
+      }
+      btn.textContent = label;
+    });
+    dom.modelsModal.querySelectorAll(".model-dl-progress-wrap").forEach((wrap) => {
+      if (wrap.getAttribute("data-dl-progress") !== modelId) return;
+      wrap.classList.toggle("hidden", !downloading);
+      const fill = wrap.querySelector(".usage-bar-fill");
+      const pctEl = wrap.querySelector(".model-dl-pct");
+      if (fill) fill.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+    });
+  }
+
+  const globalBar = document.getElementById("global-download-bar");
+  const globalLabel = document.getElementById("global-dl-label");
+  const globalPct = document.getElementById("global-dl-pct");
+  const globalFill = document.getElementById("global-dl-fill");
+  if (globalBar) {
+    globalBar.classList.toggle("hidden", !downloading);
     if (downloading) {
-      btn.setAttribute("data-downloading", "true");
-    } else {
-      btn.removeAttribute("data-downloading");
+      if (globalLabel) globalLabel.textContent = `Descargando ${modelId}…`;
+      if (globalPct) globalPct.textContent = `${pct}%`;
+      if (globalFill) globalFill.style.width = `${pct}%`;
     }
-    btn.textContent = label;
-  });
+  }
 }
 
 function stopModelDownloadPolling(modelId) {
@@ -3567,6 +3657,15 @@ function initModelsModalDelegation() {
     if (useModelBtn) {
       const modelName = useModelBtn.getAttribute("data-model");
       if (!modelName) return;
+      if (!isModelInstalled(modelName, state.availableModels || [])) {
+        const card = useModelBtn.closest(".model-card");
+        const dlBtn = card?.querySelector(".btn-download-model");
+        if (dlBtn) {
+          showToast(`"${modelName}" no está descargado. Iniciando descarga…`, "info");
+          dlBtn.click();
+          return;
+        }
+      }
       state.params.model = modelName;
       ensureModelOptionExists(modelName);
       if (dom.modelSelect) dom.modelSelect.value = state.params.model;
@@ -5164,3 +5263,168 @@ function renderXlsxViewerEditor(container, snap) {
   wrap.appendChild(gridWrap);
   container.appendChild(wrap);
 }
+
+/* ==========================================================================
+   KOFU AI v1.6 — PANEL DE USO (RAM / TOKENS / ARCHIVO) Y OPCIONES DE DOC
+   ========================================================================== */
+(function initKofuV16Studio() {
+  let usagePollTimer = null;
+
+  function fmtBytesShort(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
+  }
+
+  function pct(part, total) {
+    if (!total || total <= 0) return 0;
+    return Math.min(100, Math.max(0, (part / total) * 100));
+  }
+
+  async function refreshHeroAndDocOptions() {
+    try {
+      const modelChip = document.getElementById("hero-model-chip");
+      if (modelChip && state?.params?.model) {
+        modelChip.textContent = `Modelo: ${state.params.model}`;
+      }
+      const res = await fetch(`${API_BASE}/doc/options`);
+      if (res.ok) {
+        const data = await res.json();
+        const styleSelect = document.getElementById("writing-style-select");
+        if (styleSelect && Array.isArray(data.styles) && data.styles.length > 0) {
+          const prev = styleSelect.value || "auto";
+          const opts = ['<option value="auto">Auto (detectar)</option>'];
+          for (const st of data.styles) {
+            opts.push(`<option value="${escapeHtml(st.id)}">${escapeHtml(st.label)} (${escapeHtml((st.format || "").toUpperCase())})</option>`);
+          }
+          styleSelect.innerHTML = opts.join("");
+          styleSelect.value = prev;
+        }
+      }
+    } catch (_) {
+      // Keep built-in fallback options when backend is offline.
+    }
+  }
+
+  async function refreshUsageAndArchive() {
+    try {
+      const [usageRes, archRes] = await Promise.all([
+        fetch(`${API_BASE}/usage`),
+        fetch(`${API_BASE}/archive`)
+      ]);
+      if (usageRes.ok) {
+        const u = await usageRes.json();
+        const mem = u.memory || {};
+        const tok = u.tokens || {};
+        const sysTotal = Number(mem.system_total_mb) || 0;
+        const sysUsed = Number(mem.system_used_mb) || 0;
+        const procRss = Number(mem.process_rss_mb) || 0;
+        const llamaRss = mem.llama_server_rss_mb != null ? Number(mem.llama_server_rss_mb) : null;
+
+        const rssVal = document.getElementById("usage-rss-val");
+        const rssBar = document.getElementById("usage-rss-bar");
+        if (rssVal) rssVal.textContent = `${Math.round(procRss)} MB`;
+        if (rssBar) rssBar.style.width = `${Math.max(2, pct(procRss, sysTotal))}%`;
+
+        const llamaVal = document.getElementById("usage-llama-val");
+        const llamaBar = document.getElementById("usage-llama-bar");
+        if (llamaVal) llamaVal.textContent = llamaRss != null ? `${Math.round(llamaRss)} MB` : "No activo";
+        if (llamaBar) llamaBar.style.width = llamaRss != null ? `${Math.max(2, pct(llamaRss, sysTotal))}%` : "0%";
+
+        const sysVal = document.getElementById("usage-sys-val");
+        const sysBar = document.getElementById("usage-sys-bar");
+        if (sysVal) sysVal.textContent = `${Math.round(sysUsed)} / ${Math.round(sysTotal)} MB`;
+        if (sysBar) sysBar.style.width = `${pct(sysUsed, sysTotal)}%`;
+
+        const setText = (id, val) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = val;
+        };
+        setText("usage-tok-in", String(tok.prompt_tokens || 0));
+        setText("usage-tok-out", String(tok.completion_tokens || 0));
+        setText("usage-tok-total", String(tok.total_tokens || 0));
+        setText("usage-tok-tps", `${Number(tok.last_tps || 0).toFixed(1)} tok/s`);
+        setText("usage-rag-docs", String(u.rag_docs || 0));
+        setText("usage-engine-name", u.active_engine || "none");
+        if (u.output_dir) {
+          setText("usage-output-dir", u.output_dir);
+          setText("hero-output-chip", `Salida: ${u.output_dir}`);
+        }
+        const pillLabel = document.getElementById("usage-pill-label");
+        if (pillLabel && procRss > 0) {
+          const totalRam = Math.round(procRss + (llamaRss || 0));
+          pillLabel.textContent = `${totalRam} MB`;
+        }
+      }
+      if (archRes.ok) {
+        const a = await archRes.json();
+        const listEl = document.getElementById("usage-archive-list");
+        if (listEl) {
+          const files = Array.isArray(a.files) ? a.files : [];
+          if (files.length === 0) {
+            listEl.innerHTML = '<div class="usage-archive-empty">Aún no hay documentos generados en output/.</div>';
+          } else {
+            listEl.innerHTML = files.slice(0, 30).map((f) => (
+              `<div class="usage-archive-row"><span class="usage-archive-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><span class="usage-archive-meta">${escapeHtml((f.format || "").toUpperCase())} · ${fmtBytesShort(f.size_bytes)}</span></div>`
+            )).join("");
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore transient network errors when server is starting.
+    }
+  }
+
+  function wireStudio() {
+    const openBtn = document.getElementById("btn-open-usage");
+    const closeBtn = document.getElementById("closeUsageModal");
+    const modal = document.getElementById("usage-modal");
+
+    const openModal = () => {
+      if (!modal) return;
+      modal.classList.remove("hidden");
+      refreshUsageAndArchive();
+      if (usagePollTimer) clearInterval(usagePollTimer);
+      usagePollTimer = setInterval(refreshUsageAndArchive, 4000);
+    };
+    const closeModal = () => {
+      if (!modal) return;
+      modal.classList.add("hidden");
+      if (usagePollTimer) {
+        clearInterval(usagePollTimer);
+        usagePollTimer = null;
+      }
+    };
+
+    if (openBtn) openBtn.addEventListener("click", openModal);
+    if (closeBtn) closeBtn.addEventListener("click", closeModal);
+    if (modal) {
+      modal.addEventListener("click", (ev) => {
+        if (ev.target === modal) closeModal();
+      });
+    }
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && modal && !modal.classList.contains("hidden")) {
+        closeModal();
+      }
+    });
+
+    const modelSelect = document.getElementById("model-select");
+    if (modelSelect) {
+      modelSelect.addEventListener("change", () => {
+        const chip = document.getElementById("hero-model-chip");
+        if (chip) chip.textContent = `Modelo: ${modelSelect.value}`;
+      });
+    }
+
+    refreshHeroAndDocOptions();
+    refreshUsageAndArchive();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", wireStudio);
+  } else {
+    wireStudio();
+  }
+})();

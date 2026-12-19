@@ -16,6 +16,17 @@ dist/
 *.exe
 kofu-launcher
 *.rar
+*.gguf
+*.litert
+*.safetensor
+*.docx
+*.pptx
+*.xlsx
+*.odt
+*.odp
+*.odb
+
+
 
 # Python
 __pycache__/
@@ -49,9 +60,13 @@ auto_compile_linux.sh
 
 # Native compiled libraries and local GGUF models
 native/*.so
+bin/*.so
+bin/*.so.*
+llama-server
 native/*.dll
 native/*.dylib
-models/*.gguf
+models/*.
+
 
 # Rust / C++ / Compiled & debug outputs
 debug/
@@ -63,3 +78,4 @@ src-tauri/gen/
 **/target/debug/
 *.pdb
 *.dSYM/
+telemetry_report.json

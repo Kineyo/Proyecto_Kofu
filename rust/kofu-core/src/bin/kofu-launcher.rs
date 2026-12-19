@@ -45,7 +45,23 @@ fn main() -> ExitCode {
     let _ = env::set_current_dir(&exe_dir);
     prepend_library_paths(&exe_dir);
 
-    let Some(target) = find_target_binary(&exe_dir) else {
+    let has_cli_flag = env::args()
+        .skip(1)
+        .any(|a| matches!(a.as_str(), "--headless" | "--only-cli" | "--cli"));
+
+    let target = find_target_binary(&exe_dir).or_else(|| {
+        if has_cli_flag {
+            #[cfg(target_os = "windows")]
+            let cli_candidates = [exe_dir.join("kofu-cli.exe")];
+            #[cfg(not(target_os = "windows"))]
+            let cli_candidates = [exe_dir.join("kofu-cli")];
+            cli_candidates.into_iter().find(|p| p.is_file())
+        } else {
+            None
+        }
+    });
+
+    let Some(target) = target else {
         eprintln!(
             "Error ejecutando Kofu: no se encontró el binario nativo (kofu / kofu-tauri) en {}",
             exe_dir.display()

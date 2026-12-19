@@ -294,8 +294,10 @@ time.sleep(5)
 fn test_models_catalog_parity_and_download_manager() {
     let catalog = load_models_catalog();
     assert_eq!(catalog.categories.len(), 5);
-    assert_eq!(catalog.models.len(), 33);
-    assert_eq!(catalog.resources.len(), 12);
+    assert_eq!(catalog.models.len(), 35);
+    assert_eq!(catalog.models[0].id, "hf.co/shebxyd/gemma-3-270m-muda-rag-gguf");
+    assert_eq!(catalog.models[0].gguf_quant.as_deref(), Some("Q8_0"));
+    assert_eq!(catalog.resources.len(), 13);
     assert_eq!(catalog.workflows.len(), 6);
 
     for m in &catalog.models {

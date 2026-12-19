@@ -445,3 +445,120 @@ fn test_pptx_sequential_pipeline_and_disable_thinking_ollama() {
 
     stop_ollama.store(true, Ordering::Release);
 }
+
+#[test]
+fn test_word_muda_rag_tool_call_and_docx_apa7_mapping() {
+    assert!(kofu_core::is_muda_rag_model("Qwen3.5-4B-Base-Muda-Q4_K_M.gguf"));
+    assert!(!kofu_core::is_muda_rag_model("qwen2.5:7b"));
+
+    let (tool, args) = kofu_core::extract_tool_call(
+        "<tool_call>\n{\"name\":\"rag_hybrid_search\",\"arguments\":{\"semantic_query\":\"inteligencia artificial\",\"top_k\":5}}\n</tool_call>",
+    )
+    .unwrap();
+    assert_eq!(tool, "rag_hybrid_search");
+    assert_eq!(args["semantic_query"], json!("inteligencia artificial"));
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_clone = Arc::clone(&calls);
+
+    let (llama_url, stop_llama) = spawn_mock_llm_server(move |method, path, _body| {
+        if method == "GET" && path == "/v1/models" {
+            return (
+                200,
+                "application/json",
+                json!({ "data": [{ "id": "Qwen3.5-4B-Base-Muda-Q4_K_M.gguf" }] })
+                    .to_string()
+                    .into_bytes(),
+            );
+        }
+        if method == "POST" && path == "/v1/chat/completions" {
+            let n = calls_clone.fetch_add(1, Ordering::SeqCst);
+            let req: Value = serde_json::from_str(_body).unwrap_or(Value::Null);
+            let is_stream = req.get("stream").and_then(Value::as_bool) == Some(true);
+            let content = if n == 0 {
+                "<tool_call>\n{\"name\": \"rag_hybrid_search\", \"arguments\": {\"semantic_query\": \"inteligencia artificial\", \"keywords\": [\"IA\"], \"collection\": \"kofu\", \"top_k\": 5}}\n</tool_call>".to_string()
+            } else {
+                json!({
+                    "schema_version": "1.0",
+                    "doc_type": "docx",
+                    "status": "ok",
+                    "cover_page": {
+                        "title": "Inteligencia Artificial: Fundamentos y Aplicaciones",
+                        "subtitle": "Análisis Documental APA 7"
+                    },
+                    "abstract": "Este documento analiza los fundamentos técnicos y aplicaciones de la inteligencia artificial.",
+                    "sections": [
+                        {
+                            "title": "Fundamentos de la Inteligencia Artificial",
+                            "level": 1,
+                            "elements": [
+                                {
+                                    "type": "paragraph",
+                                    "text": "La inteligencia artificial abarca sistemas capaces de aprender patrones y razonar sobre datos."
+                                },
+                                {
+                                    "type": "bullet_list",
+                                    "items": ["Aprendizaje supervisado", "Redes neuronales profundas"]
+                                }
+                            ]
+                        },
+                        {
+                            "title": "Comparativa de Paradigmas",
+                            "level": 1,
+                            "elements": [
+                                {
+                                    "type": "table",
+                                    "headers": ["Paradigma", "Uso Principal"],
+                                    "rows": [["Simbólico", "Reglas lógicas"], ["Conexión", "Procesamiento de lenguaje"]]
+                                }
+                            ]
+                        }
+                    ],
+                    "references_apa7": [
+                        "Russell, S., & Norvig, P. (2021). Artificial Intelligence: A Modern Approach (4th ed.). Pearson."
+                    ]
+                })
+                .to_string()
+            };
+            if is_stream {
+                let ev = json!({ "choices": [{ "delta": { "content": content } }] }).to_string();
+                let sse = format!("data: {ev}\n\ndata: [DONE]\n\n");
+                return (200, "text/event-stream", sse.into_bytes());
+            }
+            return (
+                200,
+                "application/json",
+                json!({ "choices": [{ "message": { "content": content } }] })
+                    .to_string()
+                    .into_bytes(),
+            );
+        }
+        (404, "text/plain", b"not found".to_vec())
+    });
+
+    let mut cfg = LlmConfig::default();
+    cfg.llama_server_url = llama_url;
+    cfg.ollama_url = "http://127.0.0.1:1".into();
+    let client = LlmClient::new(cfg);
+
+    let res = generate_word_document(
+        &client,
+        "Inteligencia Artificial",
+        Some("APA7_Ensayo_Academico.dotx"),
+        "",
+        &GenerateOptions::default(),
+        None,
+        |_, _| {},
+    )
+    .unwrap();
+
+    assert_eq!(res.title, "Inteligencia Artificial: Fundamentos y Aplicaciones");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let blocks = res.payload_value["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], json!("document_title"));
+    assert!(blocks.iter().any(|b| b["type"] == json!("bullets")));
+    assert!(blocks.iter().any(|b| b["type"] == json!("table")));
+    assert!(blocks.iter().any(|b| b["type"] == json!("heading") && b["text"] == json!("Referencias")));
+
+    stop_llama.store(true, Ordering::Release);
+}

@@ -120,6 +120,64 @@ Kofu integra un motor de extracción y lectura local de documentos con validaci�
 
 ---
 
+## 🤖 Modo Headless, TUI y CLI para Agentes
+
+Kofu usa el **mismo motor nativo (`kofu-core`)** en tres modos: interfaz de escritorio Tauri, **TUI interactiva** (`--only-cli`) y **modo headless para agentes/automatización** (`--headless` o `--agent`, sin GUI ni WebView).
+
+- Binario CLI puro (sin dependencias gráficas): `kofu-cli` (o `kofu` tras instalar el `.deb`).
+- Binario principal de escritorio con las mismas flags: `kofu-tauri --headless ...` / `kofu-tauri --only-cli`.
+
+### Referencia de Banderas
+
+| Flag | Descripción |
+|---|---|
+| `--headless` | Ejecuta el motor sin ventana gráfica (one-shot si hay acción, o servidor HTTP local en `--port`). |
+| `--agent` | Atajo de `--headless --json --no-tui` pensado para agentes (JSON estricto en `stdout`). |
+| `--only-cli` | Inicia la TUI interactiva en terminal (arte ASCII, selectores con flechas, `Ctrl+O` para detalle). |
+| `--word` / `--docx` | Genera un documento Word (`.docx`). |
+| `--powerpoint` / `--pptx` | Genera una presentación PowerPoint (`.pptx`). |
+| `--excel` / `--xlsx` | Genera un libro Excel (`.xlsx`) nativo en Rust. |
+| `--slides <N>` | Número objetivo de diapositivas (`1..=100`, implica `--powerpoint`). |
+| `--sheets <N>` | Número de hojas en Excel (`1..=50`, implica `--excel`). |
+| `--size <short\|standard\|extended\|exhaustive>` | Perfil de extensión del documento. |
+| `--style <id>` | Estilo editorial (`apa7`, `corporate`, `technical_arch`, `legal`, `marketing`, `education`, `institutional`, `creative`, `hr`, `pitch_deck`). |
+| `-t, --topic <texto>` | Tema o solicitud del documento. |
+| `-i, --input <archivo>` | Archivo de contexto local para *grounding* RAG. |
+| `-o, --out <ruta>` | Ruta de salida explícita del archivo generado. |
+| `-m, --model <id>` | Modelo a utilizar (por defecto recomendado: `hf.co/shebxyd/gemma-3-270m-muda-rag-gguf` `Q8_0`). |
+| `--cpu` / `--gpu` | Fuerza ejecución en CPU (`NGL=0`, perfil `LFM3-1.7B` chat ↔ `gemma-3-270m-muda` docs) o GPU (`NGL=99`). |
+| `--ctx <N>` / `--threads <N>` | Ajusta ventana de contexto (`>=256`) e hilos CPU de `llama-server`. |
+| `--json` | Salida JSON limpia y parseable por agentes en `stdout`. |
+| `-v, --verbose` | Muestra progreso detallado por `stderr` (sin contaminar `stdout` en `--json`). |
+| `-q, --quiet` | Suprime salida informativa en `stderr`. |
+| `--rag <consulta>` | Consulta offline directa al índice RAG (`kofu_rag_wiki_alpaca.kbin` + `muda_rag_synthetic_es.kbin`). |
+| `-p, --prompt <texto>` | Prompt único con contexto RAG. |
+| `--health` / `--models` / `--download <id>` | Diagnóstico, listado de modelos o descarga GGUF/Ollama. |
+| `--port <puerto>` | Puerto del servidor HTTP local en modo `--headless` (por defecto `8000`). |
+
+### Ejemplos para Agentes
+
+```bash
+# 1. Word APA 7 en JSON estricto con progreso en stderr (CPU)
+kofu-cli --agent --word --cpu --style apa7 --size standard \
+  --topic "Arquitecturas RAG locales" --out ./informe.docx --verbose
+
+# 2. PowerPoint de 8 diapositivas con GPU y contexto adjunto
+kofu-cli --headless --powerpoint --slides 8 --gpu --json \
+  --topic "Pitch Deck Kofu AI" --input ./notas.txt --model hf.co/shebxyd/gemma-3-270m-muda-rag-gguf
+
+# 3. Excel nativo de 3 hojas en modo headless
+kofu-cli --agent --excel --sheets 3 --topic "Presupuesto Q1" --out ./presupuesto.xlsx
+
+# 4. Consulta RAG 100% offline en JSON (no requiere LLM activo)
+kofu-cli --headless --json --rag "PostgreSQL telemetria Rust"
+
+# 5. Servidor HTTP headless (API local en :8000 sin WebView)
+kofu-tauri --headless --port 8000
+```
+
+---
+
 ## 🗺️ Roadmap de Versiones
 
 - **v0.3 – v1.1:** Generación inicial CLI, integración con Ollama, FastAPI/Uvicorn y soporte multiplataforma.
